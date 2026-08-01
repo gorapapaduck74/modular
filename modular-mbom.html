@@ -1,0 +1,2490 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Modular Prototype Design + m-BOM</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #14161a; }
+  #root { height: 100vh; }
+  #loading { color:#8a94a3; font-family:monospace; padding:20px; }
+</style>
+<!-- 라이브러리: 사내망에서 CDN 차단 시, 같은 폴더의 libs/ 파일로 src 교체
+     예) <script src="libs/three.min.js"></script> -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+</head>
+<body>
+<div id="root"><div id="loading">Loading… (라이브러리 로드 실패 시 CDN 차단 여부 확인)</div></div>
+<script type="text/babel" data-presets="react">
+const { useState, useRef, useEffect, useMemo } = React;
+
+/* ─────────────────────────────────────────────
+   Modular Prototype Design — v11
+   - 중간 부재: 보강채널(Bridging)로 변경
+   - ViewCube 삭제
+   - STR / ARC 일괄 표시 토글 (배너)
+   - 클리핑 탭: STR 위로 이동
+   - 창문: 모든 모듈 기본 구성 / 현관: on·off
+   - Room 치수(가로×세로) 표기 · 화장실 최댓값 확대
+   ───────────────────────────────────────────── */
+
+const ACCENT = "#ff6a00";
+
+const RHS_LIST = [
+  [50, 50], [60, 60], [75, 75], [90, 90], [100, 50], [100, 100],
+  [125, 75], [125, 125], [150, 75], [150, 100], [150, 150], [175, 175],
+  [200, 100], [200, 150], [200, 200], [250, 150], [250, 250], [300, 200],
+].map(([B, D]) => ({ label: `${B}×${D}`, B, D }));
+
+const C_LIST = [
+  [75, 45], [100, 50], [125, 50], [150, 50], [150, 65], [150, 75],
+  [200, 70], [200, 75], [250, 75], [300, 90],
+].map(([D, B]) => ({ label: `${D}×${B}`, B, D }));
+
+const STUD_LIST = [
+  [50, 40], [65, 45], [75, 45], [90, 45], [100, 50], [140, 50], [150, 50],
+].map(([D, B]) => ({ label: `${D}×${B}`, B, D }));
+
+const RUNNER_LIST = [
+  [52, 40], [67, 40], [77, 40], [92, 40], [102, 40], [142, 45], [152, 45],
+].map(([D, B]) => ({ label: `${D}×${B}`, B, D }));
+
+// 보강채널(Bridging) 기성 규격: 춤×플랜지
+const BRACE_LIST = [
+  [19, 10], [25, 10], [38, 12], [40, 20], [64, 19],
+].map(([D, B]) => ({ label: `${D}×${B}`, B, D }));
+
+const UNIT_NAMES = ["STUDIO", "1BED", "2BED"];
+
+const STANDARD = {
+  W: 4.2, L: 7.8, H: 4.0,
+  modules: 1,
+  ghost: false,
+  showSTR: true, showARC: true,
+  rFactor: 2.0,
+  col: { B: 150, D: 150, t: 9, rot: false },
+  midCol: { on: true, x: 3.9, sec: { B: 125, D: 125, t: 4.5 }, rot: false, beam: { B: 125, D: 200, t: 4.5 } },
+  edgeL: { B: 150, D: 200, t: 6 },
+  edgeS: { B: 150, D: 200, t: 6 },
+  floorJoist: { on: true, sec: { B: 50, D: 150, t: 3.2 }, mode: "uniform", spacing: 600, array: "600, 600, 600, 600" },
+  ceilJoist: { on: true, sec: { B: 50, D: 150, t: 3.2 }, mode: "uniform", spacing: 600, array: "600, 600, 600, 600" },
+  wall: {
+    on: true, stud: { B: 45, D: 75, t: 1 }, spacing: 450,
+    runner: { B: 40, D: 77, t: 1 },
+    bridge: { on: true, ratio: 0.5, sec: { B: 12, D: 38, t: 1.2 } },
+  },
+  openSec: { B: 75, D: 75, t: 3.2 },
+  win: { on: true, width: 1.8, sill: 0, head: 2.4 },
+  door: { on: true, width: 0.9, center: 2.9, head: 2.1 },
+  passage: { width: 0.9, x: 6.6, head: 2.1 },
+  arc: {
+    roomsOn: true,
+    shaft: { on: true, w: 1.0, d: 1.0 },
+    bath: { on: true, w: 1.5, d: 1.8, z: 1.0, anchor: "left" },
+    bed: { on: true, d: 3.0 },
+    kitchen: { on: true, w: 0.9, side: "right", len: 3.0 },
+    rest: { on: true },
+    wetWall: { on: true, boardT: 15, ply: 2 },  // 샤프트+화장실 감싸는 LGS 구획벽 · 내화보드
+    floor: {
+      on: true,
+      gen: { board: 18, insul: 30, heat: 50, top: 12, fin: 10 },   // 일반부 (침실·거실·주방)
+      bath: { board: 18, wp: 4, fill: 40, tile: 10 },              // 화장실부
+    },
+  },
+  clip: {
+    x: { on: false, pos: 0.5, flip: false },
+    y: { on: false, pos: 0.5, flip: false },
+    z: { on: false, pos: 0.5, flip: false },
+  },
+};
+
+const parseArr = (s) => String(s).split(/[,\s]+/).map(parseFloat).filter((v) => isFinite(v) && v > 0);
+const subtractIntervals = (a, b, cuts) => {
+  let segs = [[a, b]];
+  cuts.forEach(([c0, c1]) => {
+    const next = [];
+    segs.forEach(([s0, s1]) => {
+      if (c1 <= s0 || c0 >= s1) { next.push([s0, s1]); return; }
+      if (c0 > s0) next.push([s0, c0]);
+      if (c1 < s1) next.push([c1, s1]);
+    });
+    segs = next;
+  });
+  return segs;
+};
+
+/* 렉트 집합(비중첩 분할)의 외곽 폴리곤 루프 추출 — 내부 공유변 상쇄 */
+function rectsToLoops(rects) {
+  const key = (v) => Math.round(v * 1000);
+  const segs = new Map();
+  const addSeg = (a, b) => {
+    const k1 = key(a[0]) + "," + key(a[1]), k2 = key(b[0]) + "," + key(b[1]);
+    if (k1 === k2) return;
+    const k = k1 < k2 ? k1 + "|" + k2 : k2 + "|" + k1;
+    if (segs.has(k)) segs.delete(k); else segs.set(k, [a, b]);
+  };
+  const xv = [...new Set(rects.flatMap((r) => [key(r[0]), key(r[1])]))].sort((a, b) => a - b).map((v) => v / 1000);
+  const zv = [...new Set(rects.flatMap((r) => [key(r[2]), key(r[3])]))].sort((a, b) => a - b).map((v) => v / 1000);
+  rects.forEach(([x0, x1, z0, z1]) => {
+    const xin = xv.filter((v) => v >= x0 - 1e-6 && v <= x1 + 1e-6);
+    for (let i = 0; i < xin.length - 1; i++) { addSeg([xin[i], z0], [xin[i + 1], z0]); addSeg([xin[i], z1], [xin[i + 1], z1]); }
+    const zin = zv.filter((v) => v >= z0 - 1e-6 && v <= z1 + 1e-6);
+    for (let i = 0; i < zin.length - 1; i++) { addSeg([x0, zin[i]], [x0, zin[i + 1]]); addSeg([x1, zin[i]], [x1, zin[i + 1]]); }
+  });
+  const remaining = [...segs.values()];
+  const nk = (pt) => key(pt[0]) + "," + key(pt[1]);
+  const adj = new Map();
+  remaining.forEach((s, i) => [s[0], s[1]].forEach((pt) => {
+    const k = nk(pt);
+    if (!adj.has(k)) adj.set(k, []);
+    adj.get(k).push(i);
+  }));
+  const used = new Array(remaining.length).fill(false);
+  const loops = [];
+  const sub2 = (a, b) => [a[0] - b[0], a[1] - b[1]];
+  for (let i = 0; i < remaining.length; i++) {
+    if (used[i]) continue;
+    used[i] = true;
+    const loop = [remaining[i][0], remaining[i][1]];
+    let prev = remaining[i][0];
+    let cur = remaining[i][1];
+    let guard = remaining.length + 4;
+    while (nk(cur) !== nk(loop[0]) && guard-- > 0) {
+      const d1 = sub2(cur, prev);
+      const cands = (adj.get(nk(cur)) || []).filter((j) => !used[j]);
+      if (!cands.length) break;
+      // 교차점에서 좌회전 우선(반시계 외곽 추적) — 겹침 없는 단일 폴리곤 보장
+      let best = -1, bestScore = -Infinity;
+      cands.forEach((j) => {
+        const s2 = remaining[j];
+        const nxt = nk(s2[0]) === nk(cur) ? s2[1] : s2[0];
+        const d2 = sub2(nxt, cur);
+        const cross = d1[0] * d2[1] - d1[1] * d2[0];
+        const dot = d1[0] * d2[0] + d1[1] * d2[1];
+        const score = Math.atan2(cross, dot);
+        if (score > bestScore) { bestScore = score; best = j; }
+      });
+      used[best] = true;
+      const s2 = remaining[best];
+      const nxt = nk(s2[0]) === nk(cur) ? s2[1] : s2[0];
+      prev = cur; cur = nxt;
+      loop.push(cur);
+    }
+    loop.pop();
+    if (loop.length >= 4) loops.push(loop);
+  }
+  return loops;
+}
+
+function zoneJoists(j, zones) {
+  if (!j.on) return [];
+  const B = j.sec.B / 1000;
+  const out = [];
+  zones.forEach(([a, b]) => {
+    if (b - a < B * 1.2) return;
+    out.push({ x: a + B / 2, flip: false });
+    out.push({ x: b - B / 2, flip: true });
+    const lo = a + 1.5 * B, hi = b - 1.5 * B;
+    if (j.mode === "uniform") {
+      const s = j.spacing / 1000;
+      for (let x = a + s; x < b - 0.01; x += s) if (x >= lo && x <= hi) out.push({ x, flip: false });
+    } else {
+      let acc = 0;
+      for (const sp of parseArr(j.array)) {
+        acc += sp / 1000;
+        const x = a + acc;
+        if (x > b - 0.01) break;
+        if (x >= lo && x <= hi) out.push({ x, flip: false });
+      }
+    }
+  });
+  return out;
+}
+
+/* ══════════ 공용 스타일 ══════════ */
+const S = {
+  mono: { fontFamily: "ui-monospace, 'SF Mono', Consolas, monospace" },
+  numIn: {
+    width: 58, background: "#1d2126", border: "1px solid #3a414c", color: "#e8e6e0",
+    padding: "2px 5px", fontFamily: "ui-monospace, monospace", fontSize: 12,
+  },
+  sel: {
+    background: "#1d2126", border: "1px solid #3a414c", color: "#e8e6e0",
+    padding: "3px 5px", fontFamily: "ui-monospace, monospace", fontSize: 12,
+  },
+  sub: { borderLeft: "2px solid #2a2e35", margin: "10px 0 4px 4px", padding: "0 0 2px 10px" },
+  subHead: { fontSize: 12, fontWeight: 700, marginBottom: 6, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" },
+  hint: { fontSize: 11, color: "#8a94a3", lineHeight: 1.5 },
+  chk: { display: "flex", gap: 4, alignItems: "center", fontSize: 11, color: "#aab3bf", cursor: "pointer" },
+  btn: { padding: "4px 10px", border: "1px solid #3a414c", background: "transparent", color: "#c6cdd6", cursor: "pointer", fontSize: 11 },
+  dim: { fontFamily: "ui-monospace, monospace", fontWeight: 400, fontSize: 11, color: "#e8e6e0" },
+};
+
+/* ══════════ 입력 컴포넌트 ══════════ */
+
+function NumInput({ value, min, max, step, onCommit, width = 58 }) {
+  const [text, setText] = useState(String(value));
+  const focused = useRef(false);
+  useEffect(() => { if (!focused.current) setText(String(value)); }, [value]);
+  return (
+    <input
+      style={{ ...S.numIn, width }} type="number" step={step} value={text}
+      onFocus={() => (focused.current = true)}
+      onChange={(e) => {
+        setText(e.target.value);
+        const v = parseFloat(e.target.value);
+        if (isFinite(v)) onCommit(v);
+      }}
+      onBlur={() => {
+        focused.current = false;
+        const v = parseFloat(text);
+        const c = Math.min(max ?? Infinity, Math.max(min ?? -Infinity, isFinite(v) ? v : min ?? 0));
+        onCommit(c);
+        setText(String(c));
+      }}
+      onKeyDown={(e) => e.key === "Enter" && e.target.blur()}
+    />
+  );
+}
+
+function NumSlider({ label, value, min, max, step, unit, onChange }) {
+  return (
+    <div style={{ marginBottom: 8 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 2 }}>
+        <span style={{ fontSize: 12, color: "#aab3bf" }}>{label}</span>
+        <span>
+          <NumInput value={value} min={min} max={max} step={step} onCommit={onChange} />
+          <span style={{ color: "#8a94a3", fontSize: 10, marginLeft: 4 }}>{unit}</span>
+        </span>
+      </div>
+      <input
+        type="range" min={min} max={max} step={step} value={Math.min(max, Math.max(min, value))}
+        onChange={(e) => onChange(parseFloat(e.target.value))}
+        style={{ width: "100%", accentColor: ACCENT, cursor: "pointer" }}
+      />
+    </div>
+  );
+}
+
+function SectionPicker({ prefix, list, sec, onChange, fields = ["B", "D"] }) {
+  const match = list.find((o) => o.B === sec.B && o.D === sec.D);
+  return (
+    <div style={{ marginBottom: 6 }}>
+      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+        <span style={{ ...S.mono, fontSize: 11, color: "#8a94a3" }}>{prefix}</span>
+        <select
+          style={S.sel}
+          value={match ? match.label : "custom"}
+          onChange={(e) => {
+            const o = list.find((x) => x.label === e.target.value);
+            if (o) onChange({ ...sec, B: o.B, D: o.D });
+          }}
+        >
+          {list.map((o) => <option key={o.label} value={o.label}>{o.label}</option>)}
+          <option value="custom">직접입력</option>
+        </select>
+        <span style={{ color: "#5a626e" }}>t</span>
+        <NumInput value={sec.t} min={0.5} max={16} step={0.5} width={44} onCommit={(v) => onChange({ ...sec, t: v })} />
+        <span style={{ fontSize: 10, color: "#8a94a3" }}>mm</span>
+      </div>
+      {!match && (
+        <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 4 }}>
+          {fields.map((f) => (
+            <React.Fragment key={f}>
+              <span style={{ fontSize: 11, color: "#8a94a3" }}>{f}</span>
+              <NumInput value={sec[f]} min={5} max={500} step={5} onCommit={(v) => onChange({ ...sec, [f]: v })} />
+            </React.Fragment>
+          ))}
+          <span style={{ fontSize: 10, color: "#8a94a3" }}>mm</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function JoistLayer({ j, label, count, color, note, onSet }) {
+  return (
+    <div style={S.sub}>
+      <div style={{ ...S.subHead, color }}>
+        <input type="checkbox" checked={j.on} onChange={(e) => onSet({ on: e.target.checked })} style={{ cursor: "pointer" }} />
+        {label}
+        <span style={{ ...S.mono, fontWeight: 400, fontSize: 11, color: "#8a94a3" }}>{j.on ? `${count} EA` : "제외"}</span>
+      </div>
+      {j.on && (
+        <>
+          <SectionPicker prefix="C-" list={C_LIST} sec={j.sec} onChange={(sec) => onSet({ sec })} fields={["D", "B"]} />
+          <div style={{ display: "flex", gap: 12, margin: "6px 0" }}>
+            {[["uniform", "등간격"], ["array", "배열입력"]].map(([m, lb]) => (
+              <label key={m} style={{ display: "flex", gap: 4, alignItems: "center", fontSize: 12, cursor: "pointer" }}>
+                <input type="radio" checked={j.mode === m} onChange={() => onSet({ mode: m })} />{lb}
+              </label>
+            ))}
+          </div>
+          {j.mode === "uniform" ? (
+            <NumSlider label="내부 간격" value={j.spacing} min={200} max={1500} step={50} unit="mm" onChange={(v) => onSet({ spacing: v })} />
+          ) : (
+            <>
+              <input
+                style={{ ...S.numIn, width: "100%", boxSizing: "border-box" }}
+                value={j.array}
+                onChange={(e) => onSet({ array: e.target.value })}
+                placeholder="600, 600, 450, 600 …"
+              />
+              <div style={{ ...S.hint, marginTop: 3 }}>간격(mm) 콤마 구분 · 각 구간 시작단부터 누적</div>
+            </>
+          )}
+          <div style={S.hint}>{note}</div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Group({ id, no, title, right, open, onToggle, children }) {
+  return (
+    <div>
+      <div
+        style={{
+          display: "flex", justifyContent: "space-between", alignItems: "center",
+          padding: "10px 14px", borderBottom: "1px solid #2a2e35", cursor: "pointer",
+          userSelect: "none", background: "#181b20",
+        }}
+        onClick={() => onToggle(id)}
+      >
+        <span><span style={{ ...S.mono, fontSize: 10, letterSpacing: "0.14em", color: "#8a94a3", marginRight: 8 }}>{no}</span><b>{title}</b></span>
+        <span style={{ color: "#8a94a3", fontSize: 11 }}>{right}{open ? " ▾" : " ▸"}</span>
+      </div>
+      {open && <div style={{ padding: "10px 14px", borderBottom: "1px solid #2a2e35" }}>{children}</div>}
+    </div>
+  );
+}
+
+function DisciplineBanner({ label, note, on, onToggle }) {
+  return (
+    <div style={{
+      display: "flex", justifyContent: "space-between", alignItems: "center",
+      padding: "8px 14px", background: "#1f242b", borderBottom: "1px solid #2a2e35",
+      borderLeft: `3px solid ${on ? ACCENT : "#3a414c"}`, userSelect: "none",
+    }}>
+      <label style={{ display: "flex", gap: 8, alignItems: "center", cursor: "pointer" }}>
+        <input type="checkbox" checked={on} onChange={(e) => onToggle(e.target.checked)} style={{ cursor: "pointer" }} />
+        <span style={{ ...S.mono, fontSize: 11, letterSpacing: "0.2em", fontWeight: 700, color: on ? "#e8e6e0" : "#5a626e" }}>{label}</span>
+      </label>
+      <span style={{ fontSize: 11, color: "#5a626e" }}>{note}</span>
+    </div>
+  );
+}
+
+/* ══════════ 메인 (원본 — 아래 AppWithBOM Wrapper로 대체됨) ══════════ */
+
+/* _ORIG_START
+function ModularPrototypeDesign() {
+  const [p, setP] = useState(STANDARD);
+  const [open, setOpen] = useState({ outline: false, view: false, str1: false, str2: false, arc1: false, arc2: false });
+  const [selName, setSelName] = useState(null);
+  const [narrow, setNarrow] = useState(typeof window !== "undefined" && window.innerWidth < 760);
+  useEffect(() => {
+    const f = () => setNarrow(window.innerWidth < 760);
+    window.addEventListener("resize", f);
+    return () => window.removeEventListener("resize", f);
+  }, []);
+  const mountRef = useRef(null);
+  const threeRef = useRef(null);
+  const selCb = useRef(null);
+  selCb.current = setSelName;
+
+  const derived = useMemo(() => {
+    const { L } = p;
+    const cx = (p.col.rot ? p.col.D : p.col.B) / 1000;
+    const cz = (p.col.rot ? p.col.B : p.col.D) / 1000;
+    const mX = (p.midCol.rot ? p.midCol.sec.D : p.midCol.sec.B) / 1000;
+    const mZ = (p.midCol.rot ? p.midCol.sec.B : p.midCol.sec.D) / 1000;
+    const eSB = p.edgeS.B / 1000;
+    const bB = p.midCol.beam.B / 1000;
+    const xm = Math.min(Math.max(p.midCol.x, cx + 0.3), L - cx - 0.3);
+    const zones = p.midCol.on
+      ? [[eSB, xm - bB / 2], [xm + bB / 2, L - eSB]]
+      : [[eSB, L - eSB]];
+    return { cx, cz, mX, mZ, eSB, bB, xm, zones };
+  }, [p]);
+
+  const floorJs = useMemo(() => zoneJoists(p.floorJoist, derived.zones), [p.floorJoist, derived.zones]);
+  const ceilJs = useMemo(() => zoneJoists(p.ceilJoist, derived.zones), [p.ceilJoist, derived.zones]);
+
+  /* ── ARC 구획 산정 (UI 치수 표기 + 3D 공용) ── */
+  const arcRects = useMemo(() => {
+    const { W, L, H } = p;
+    const eLD = p.edgeL.D / 1000, eSD = p.edgeS.D / 1000;
+    const band = Math.max(eLD, eSD);
+    const y0 = band, y1 = H - band;
+    const inset = p.wall.on ? p.wall.stud.D / 1000 : 0.05;
+    const A = p.arc;
+    const x0i = inset, x1i = L - inset, z0i = inset, z1i = W - inset;
+    const eps = 0.03;
+
+    // 렉트 차집합 (길로틴 분할) — 비육면체(L자 등) Room 허용
+    const subRect = (r, c) => {
+      const [rx0, rx1, rz0, rz1] = r;
+      const ix0 = Math.max(rx0, c[0]), ix1 = Math.min(rx1, c[1]);
+      const iz0 = Math.max(rz0, c[2]), iz1 = Math.min(rz1, c[3]);
+      if (ix1 - ix0 <= 0 || iz1 - iz0 <= 0) return [r];
+      const out = [];
+      if (ix0 - rx0 > eps) out.push([rx0, ix0, rz0, rz1]);
+      if (rx1 - ix1 > eps) out.push([ix1, rx1, rz0, rz1]);
+      if (iz0 - rz0 > eps) out.push([ix0, ix1, rz0, iz0]);
+      if (rz1 - iz1 > eps) out.push([ix0, ix1, iz1, rz1]);
+      return out;
+    };
+    const subAll = (rects, cuts) =>
+      cuts.reduce((acc, c) => acc.flatMap((r) => subRect(r, c)), rects)
+        .filter((r) => r[1] - r[0] > eps && r[3] - r[2] > eps);
+
+    // 샤프트 — 우선 · 전체높이
+    const sw = A.shaft.on ? Math.min(A.shaft.w, z1i - z0i - 0.5) : 0;
+    const sd = A.shaft.on ? A.shaft.d : 0;
+    const zS = z0i + sw;
+    const shaftRect = A.shaft.on ? [x1i - sd, x1i, z0i, zS] : null;
+
+    // 화장실 — 배치 렉트에서 샤프트 차집합 (L자 형태 허용)
+    let bathBoxes = [], bdp = 0;
+    if (A.bath.on) {
+      bdp = A.bath.d;
+      const bw = Math.min(A.bath.w, z1i - z0i - 0.2);
+      let b0;
+      if (A.bath.anchor === "right") b0 = z1i - bw;
+      else if (A.bath.anchor === "left") b0 = z0i;
+      else b0 = Math.min(Math.max(A.bath.z + z0i, z0i), z1i - bw);
+      const raw = [x1i - bdp, x1i, b0, b0 + bw];
+      bathBoxes = shaftRect ? subAll([raw], [shaftRect]) : [raw];
+    }
+
+    const ed = Math.max(sd, A.bath.on ? bdp : 0, 0.3);
+    const xe = x1i - ed;
+    const bd = A.bed.on ? Math.min(A.bed.d, xe - x0i - 0.4) : 0;
+    const xb = x0i + bd;
+    const bedRect = A.bed.on ? [x0i, xb, z0i, z1i] : null;
+
+    // 주방 — 침실 경계 시작, 현관존까지 연장 가능 · 샤프트/화장실 차집합
+    let kitchenBoxes = [];
+    if (A.kitchen.on) {
+      const kw = Math.min(A.kitchen.w, z1i - z0i - 0.4);
+      const kx1 = Math.min(xb + A.kitchen.len, x1i);
+      const raw = A.kitchen.side === "left" ? [xb, kx1, z0i, z0i + kw] : [xb, kx1, z1i - kw, z1i];
+      const cuts = [];
+      if (shaftRect) cuts.push(shaftRect);
+      bathBoxes.forEach((b) => cuts.push(b));
+      kitchenBoxes = subAll([raw], cuts);
+    }
+
+    // 잔여 — 침실 이후 전체에서 상위 Room 차집합 (빠짐없이)
+    let restBoxes = [];
+    if (A.rest.on) {
+      const cuts = [];
+      if (shaftRect) cuts.push(shaftRect);
+      bathBoxes.forEach((b) => cuts.push(b));
+      kitchenBoxes.forEach((k) => cuts.push(k));
+      restBoxes = subAll([[xb, x1i, z0i, z1i]], cuts);
+    }
+
+    // 샤프트 구획벽 점유폭(스터드/2 + 보드 ply)만큼 바닥을 후퇴시켜 간섭 방지
+    const WWp = A.wetWall;
+    const wm = WWp.on && shaftRect ? (p.wall.stud.D / 1000) / 2 + WWp.ply * (WWp.boardT / 1000) : 0;
+    const shaftCut = shaftRect ? [shaftRect[0] - wm, shaftRect[1], shaftRect[2], shaftRect[3] + wm] : null;
+
+    // 건식바닥 존: 내부 전체 − 샤프트(개구+벽 점유) − 화장실(별도 구성)
+    const floorCuts = [];
+    if (shaftCut) floorCuts.push(shaftCut);
+    bathBoxes.forEach((b) => floorCuts.push(b));
+    const floorGenRects = subAll([[x0i, x1i, z0i, z1i]], floorCuts);
+    const bathFloorRects = shaftCut ? subAll(bathBoxes, [shaftCut]) : bathBoxes;
+
+    const area = (bx) => bx.reduce((s, [a, b2, c, d]) => s + (b2 - a) * (d - c), 0);
+    const dims = (r) => r ? `${(r[1] - r[0]).toFixed(2)}×${(r[3] - r[2]).toFixed(2)}m` : "";
+    return { y0, y1, shaftRect, bathBoxes, bathFloorRects, bedRect, kitchenBoxes, restBoxes, floorGenRects, area, dims };
+  }, [p]);
+
+  /* ── three 초기화 ── */
+  useEffect(() => {
+    const mount = mountRef.current;
+    if (!mount) return;
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color("#1a1e24");
+    const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 300);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    mount.appendChild(renderer.domElement);
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+    const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+    sun.position.set(15, 25, 12);
+    scene.add(sun);
+    const fill = new THREE.DirectionalLight(0x8fb0d0, 0.3);
+    fill.position.set(-12, 8, -15);
+    scene.add(fill);
+
+    const frameGroup = new THREE.Group();
+    scene.add(frameGroup);
+    const groundGroup = new THREE.Group();
+    scene.add(groundGroup);
+
+    const orbit = {
+      theta: Math.PI / 3.6, phi: Math.PI / 3,
+      thetaGoal: Math.PI / 3.6, phiGoal: Math.PI / 3,
+      radius: 14, target: new THREE.Vector3(), goal: new THREE.Vector3(),
+    };
+    const drag = { active: false, x: 0, y: 0, pan: false, moved: 0 };
+    const pointers = new Map();                       // 멀티터치 추적
+    const pinch = { active: false, dist: 0, radius: 0, x: 0, y: 0 };
+    const raycaster = new THREE.Raycaster();
+    const el = renderer.domElement;
+    el.style.cursor = "grab";
+    el.style.touchAction = "none";
+
+    const clearSel = () => {
+      const t3 = threeRef.current;
+      if (t3 && t3.selected) {
+        t3.selected.traverse((o) => { if (o.isMesh && o.material.emissive) o.material.emissive.setHex(0x000000); });
+        t3.selected = null;
+      }
+      selCb.current && selCb.current(null);
+    };
+
+    const doSelect = (e) => {
+      const t3 = threeRef.current;
+      if (!t3) return;
+      const rect = el.getBoundingClientRect();
+      const ndc = new THREE.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1
+      );
+      raycaster.setFromCamera(ndc, camera);
+      const hits = raycaster.intersectObjects(frameGroup.children, true).filter((h) => h.object.isMesh);
+      let member = null;
+      if (hits.length) {
+        let o = hits[0].object;
+        while (o && !o.userData.member) o = o.parent;
+        member = o && o.userData.member ? o : null;
+      }
+      clearSel();
+      if (member) {
+        const t3b = threeRef.current;
+        t3b.selected = member;
+        member.traverse((o) => { if (o.isMesh && o.material.emissive) o.material.emissive.setHex(0x8a4400); });
+        const c = new THREE.Box3().setFromObject(member).getCenter(new THREE.Vector3());
+        orbit.goal.copy(c);
+        selCb.current && selCb.current(member.userData.member);
+      }
+    };
+
+    const doPan = (dx, dy) => {
+      const s = orbit.radius * 0.0007;
+      const rx = Math.sin(orbit.theta), rz = -Math.cos(orbit.theta);
+      orbit.goal.x -= dx * s * rx;
+      orbit.goal.z -= dx * s * rz;
+      orbit.goal.y += dy * s;
+    };
+    const onDown = (e) => {
+      el.setPointerCapture(e.pointerId);
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size === 1) {
+        drag.active = true; drag.pan = e.shiftKey; drag.moved = 0;
+        drag.x = e.clientX; drag.y = e.clientY;
+        el.style.cursor = drag.pan ? "move" : "grabbing";
+      } else if (pointers.size === 2) {
+        // 두 손가락: 핀치 줌 + 팬 시작
+        drag.active = false;
+        const [p1, p2] = [...pointers.values()];
+        pinch.active = true;
+        pinch.dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+        pinch.radius = orbit.radius;
+        pinch.x = (p1.x + p2.x) / 2;
+        pinch.y = (p1.y + p2.y) / 2;
+      }
+    };
+    const onMove = (e) => {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinch.active && pointers.size >= 2) {
+        const [p1, p2] = [...pointers.values()];
+        const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+        if (dist > 10 && pinch.dist > 10) {
+          orbit.radius = Math.min(80, Math.max(2, pinch.radius * (pinch.dist / dist)));
+        }
+        const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
+        doPan(mx - pinch.x, my - pinch.y);
+        pinch.x = mx; pinch.y = my;
+        return;
+      }
+      if (!drag.active) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      drag.moved += Math.abs(dx) + Math.abs(dy);
+      if (drag.pan || e.shiftKey) {
+        doPan(dx, dy);
+      } else {
+        orbit.thetaGoal += dx * 0.006;
+        orbit.phiGoal = Math.min(Math.PI - 0.12, Math.max(0.12, orbit.phiGoal - dy * 0.006));
+      }
+      drag.x = e.clientX; drag.y = e.clientY;
+    };
+    const onUp = (e) => {
+      pointers.delete(e.pointerId);
+      try { el.releasePointerCapture(e.pointerId); } catch (_) {}
+      if (pointers.size < 2) pinch.active = false;
+      if (pointers.size === 1) {
+        // 핀치 → 한 손가락 전환: 회전으로 이어가되 클릭 선택은 방지
+        const r = [...pointers.values()][0];
+        drag.active = true; drag.pan = false; drag.moved = 99;
+        drag.x = r.x; drag.y = r.y;
+      } else if (pointers.size === 0) {
+        if (drag.active && drag.moved < 6 && !drag.pan) doSelect(e);
+        drag.active = false; drag.pan = false;
+        el.style.cursor = "grab";
+      }
+    };
+    const onWheel = (e) => { e.preventDefault(); orbit.radius = Math.min(80, Math.max(2, orbit.radius * (1 + e.deltaY * 0.001))); };
+    el.addEventListener("pointerdown", onDown);
+    el.addEventListener("pointermove", onMove);
+    el.addEventListener("pointerup", onUp);
+    el.addEventListener("pointercancel", onUp);
+    el.addEventListener("wheel", onWheel, { passive: false });
+
+    const resize = () => {
+      const w = mount.clientWidth, h = mount.clientHeight;
+      renderer.setSize(w, h);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    };
+    const ro = new ResizeObserver(resize);
+    ro.observe(mount);
+    resize();
+
+    let raf;
+    const animate = () => {
+      raf = requestAnimationFrame(animate);
+      orbit.theta += (orbit.thetaGoal - orbit.theta) * 0.2;
+      orbit.phi += (orbit.phiGoal - orbit.phi) * 0.2;
+      orbit.target.lerp(orbit.goal, 0.12);
+      const { theta, phi, radius, target } = orbit;
+      camera.position.set(
+        target.x + radius * Math.sin(phi) * Math.cos(theta),
+        target.y + radius * Math.cos(phi),
+        target.z + radius * Math.sin(phi) * Math.sin(theta)
+      );
+      camera.lookAt(target);
+      renderer.render(scene, camera);
+    };
+    animate();
+
+    threeRef.current = { scene, camera, renderer, frameGroup, groundGroup, orbit, targetInit: false, selected: null };
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      el.removeEventListener("pointerdown", onDown);
+      el.removeEventListener("pointermove", onMove);
+      el.removeEventListener("pointerup", onUp);
+      el.removeEventListener("pointercancel", onUp);
+      el.removeEventListener("wheel", onWheel);
+      renderer.dispose();
+      mount.removeChild(el);
+    };
+  }, []);
+
+  /* ── 모델 재생성 ── */
+  useEffect(() => {
+    const t3 = threeRef.current;
+    if (!t3) return;
+    const { frameGroup, groundGroup, orbit } = t3;
+    t3.selected = null;
+    selCb.current && selCb.current(null);
+    [frameGroup, groundGroup].forEach((g) => {
+      while (g.children.length) {
+        const c = g.children[0];
+        g.remove(c);
+        c.traverse && c.traverse((o) => {
+          o.geometry && o.geometry.dispose();
+          o.material && o.material.dispose();
+        });
+      }
+    });
+
+    const mm = (v) => v / 1000;
+    const ghost = p.ghost;
+    const edgeMat = new THREE.LineBasicMaterial({ color: "#12151a", transparent: ghost, opacity: ghost ? 0.15 : 1 });
+    const strMat = (color) => new THREE.MeshLambertMaterial({
+      color, side: THREE.DoubleSide,
+      transparent: ghost, opacity: ghost ? 0.12 : 1, depthWrite: !ghost,
+    });
+    const member = (name) => {
+      const g = new THREE.Group();
+      g.userData.member = name;
+      frameGroup.add(g);
+      return g;
+    };
+    const addBox = (parent, sx, sy, sz, x, y, z, color) => {
+      if (sx <= 0 || sy <= 0 || sz <= 0) return;
+      const geo = new THREE.BoxGeometry(sx, sy, sz);
+      const mesh = new THREE.Mesh(geo, strMat(color));
+      mesh.position.set(x, y, z);
+      parent.add(mesh);
+      const eg = new THREE.LineSegments(new THREE.EdgesGeometry(geo), edgeMat);
+      eg.position.set(x, y, z);
+      parent.add(eg);
+    };
+
+    const roundedPath = (P, w, h, r) => {
+      const x = -w / 2, y = -h / 2;
+      P.moveTo(x + r, y);
+      P.lineTo(x + w - r, y);
+      P.quadraticCurveTo(x + w, y, x + w, y + r);
+      P.lineTo(x + w, y + h - r);
+      P.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      P.lineTo(x + r, y + h);
+      P.quadraticCurveTo(x, y + h, x, y + h - r);
+      P.lineTo(x, y + r);
+      P.quadraticCurveTo(x, y, x + r, y);
+      return P;
+    };
+    const rhsGeo = (w, h, t, len) => {
+      const r = Math.min(p.rFactor * t, w / 4, h / 4);
+      const shape = roundedPath(new THREE.Shape(), w, h, r);
+      shape.holes.push(roundedPath(new THREE.Path(), w - 2 * t, h - 2 * t, Math.max(r - t, 0.001)));
+      const g = new THREE.ExtrudeGeometry(shape, { depth: len, bevelEnabled: false, curveSegments: 4 });
+      g.translate(0, 0, -len / 2);
+      return g;
+    };
+    const addTube = (parent, axis, len, x, y, z, exSec, eySec, t, color) => {
+      let geo = rhsGeo(exSec, eySec, t, len);
+      if (axis === "y") geo.rotateX(-Math.PI / 2);
+      else if (axis === "x") geo.rotateY(Math.PI / 2);
+      const mesh = new THREE.Mesh(geo, strMat(color));
+      mesh.position.set(x, y, z);
+      parent.add(mesh);
+      const eg = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 30), edgeMat);
+      eg.position.set(x, y, z);
+      parent.add(eg);
+    };
+    const tubeY = (g, len, x, y, z, ex, ez, t, c) => addTube(g, "y", len, x, y, z, ex, ez, t, c);
+    const tubeX = (g, len, x, y, z, ez, ey, t, c) => addTube(g, "x", len, x, y, z, ez, ey, t, c);
+    const tubeZ = (g, len, x, y, z, ex, ey, t, c) => addTube(g, "z", len, x, y, z, ex, ey, t, c);
+
+    const chZ = (parent, sec, span, x, y, z, flip, color) => {
+      const B = mm(sec.B), D = mm(sec.D), t = mm(sec.t);
+      const w = flip ? (B - t) / 2 : -(B - t) / 2;
+      addBox(parent, t, D, span, x + w, y, z, color);
+      addBox(parent, B, t, span, x, y + (D - t) / 2, z, color);
+      addBox(parent, B, t, span, x, y - (D - t) / 2, z, color);
+    };
+    const studMesh = (parent, sec, h, x, y, z, wallAxis, color) => {
+      const B = mm(sec.B), D = mm(sec.D), t = mm(sec.t);
+      if (wallAxis === "x") {
+        addBox(parent, t, h, D, x - (B - t) / 2, y, z, color);
+        addBox(parent, B, h, t, x, y, z + (D - t) / 2, color);
+        addBox(parent, B, h, t, x, y, z - (D - t) / 2, color);
+      } else {
+        addBox(parent, D, h, t, x, y, z - (B - t) / 2, color);
+        addBox(parent, t, h, B, x + (D - t) / 2, y, z, color);
+        addBox(parent, t, h, B, x - (D - t) / 2, y, z, color);
+      }
+    };
+    const runnerU = (parent, sec, span, x, y, z, wallAxis, dir, color) => {
+      const B = mm(sec.B), D = mm(sec.D), t = mm(sec.t);
+      if (wallAxis === "x") {
+        const sgn = dir === "up" ? 1 : -1;
+        addBox(parent, span, t, D, x, y - sgn * (B - t) / 2, z, color);
+        addBox(parent, span, B, t, x, y, z - (D - t) / 2, color);
+        addBox(parent, span, B, t, x, y, z + (D - t) / 2, color);
+      } else {
+        const sgn = dir === "up" ? 1 : -1;
+        addBox(parent, D, t, span, x, y - sgn * (B - t) / 2, z, color);
+        addBox(parent, t, B, span, x - (D - t) / 2, y, z, color);
+        addBox(parent, t, B, span, x + (D - t) / 2, y, z, color);
+      }
+    };
+    // 보강채널(Bridging): 웹이 스터드에 면하고 플랜지가 한쪽으로
+    const bridgeCh = (parent, sec, span, x, y, z, wallAxis, color) => {
+      const B = mm(sec.B), D = mm(sec.D), t = mm(sec.t);
+      if (wallAxis === "x") {
+        addBox(parent, span, D, t, x, y, z, color);
+        addBox(parent, span, t, B, x, y + (D - t) / 2, z + (B - t) / 2, color);
+        addBox(parent, span, t, B, x, y - (D - t) / 2, z + (B - t) / 2, color);
+      } else {
+        addBox(parent, t, D, span, x, y, z, color);
+        addBox(parent, B, t, span, x + (B - t) / 2, y + (D - t) / 2, z, color);
+        addBox(parent, B, t, span, x + (B - t) / 2, y - (D - t) / 2, z, color);
+      }
+    };
+
+    const { W, L, H } = p;
+    const { cx, cz, mX, mZ, eSB, bB, xm } = derived;
+    const cT = mm(p.col.t);
+    const eLB = mm(p.edgeL.B), eLD = mm(p.edgeL.D), eLT = mm(p.edgeL.t);
+    const eSD = mm(p.edgeS.D), eST = mm(p.edgeS.t);
+    const band = Math.max(eLD, eSD);
+    const y0 = band, y1 = H - band;
+    const fB = mm(p.openSec.B), fD = mm(p.openSec.D), fT = mm(p.openSec.t);
+    const hj = y1 - y0;
+    const pw = p.passage.width;
+    const px = Math.min(Math.max(p.passage.x, cx + pw / 2 + 0.1), L - cx - pw / 2 - 0.1);
+
+    const buildModule = (zOff, isBase, M, openLow, openHigh) => {
+      const Z = (z) => z + zOff;
+      const openings = { A: null, B: null };
+
+      if (p.showSTR) {
+        [[cx / 2, cz / 2, "①"], [L - cx / 2, cz / 2, "②"], [cx / 2, W - cz / 2, "③"], [L - cx / 2, W - cz / 2, "④"]]
+          .forEach(([x, z, n]) => tubeY(member(`${M} 메인기둥 ${n} □-${p.col.B}×${p.col.D}×${p.col.t}`), H, x, H / 2, Z(z), cx, cz, cT, "#c9611b"));
+
+        [[eLD / 2, "하부"], [H - eLD / 2, "상부"]].forEach(([y, lv]) => {
+          [eLB / 2, W - eLB / 2].forEach((z) => tubeX(member(`${M} 테두리보(장변·${lv})`), L - 2 * cx, L / 2, y, Z(z), eLB, eLD, eLT, "#5c7d99"));
+        });
+        [[eSD / 2, "하부"], [H - eSD / 2, "상부"]].forEach(([y, lv]) => {
+          [eSB / 2, L - eSB / 2].forEach((x) => tubeZ(member(`${M} 테두리보(단변·${lv})`), W - 2 * cz, x, y, Z(W / 2), eSB, eSD, eST, "#5c7d99"));
+        });
+
+        if (p.midCol.on) {
+          const mT = mm(p.midCol.sec.t);
+          const bD = mm(p.midCol.beam.D), bT = mm(p.midCol.beam.t);
+          const span = W - 2 * eLB;
+          tubeZ(member(`${M} 중간보(하부)`), span, xm, eLD - bD / 2, Z(W / 2), bB, bD, bT, "#e08a3c");
+          tubeZ(member(`${M} 중간보(상부)`), span, xm, H - eLD + bD / 2, Z(W / 2), bB, bD, bT, "#e08a3c");
+          const mh = H - 2 * eLD;
+          [mZ / 2, W - mZ / 2].forEach((z, i) => tubeY(member(`${M} 중간기둥 ${i + 1}`), mh, xm, eLD + mh / 2, Z(z), mX, mZ, mT, "#e08a3c"));
+        }
+
+        const jspan = W - 2 * eLB;
+        floorJs.forEach(({ x, flip }, i) =>
+          chZ(member(`${M} 바닥 Joist #${i + 1}`), p.floorJoist.sec, jspan, x, eLD - mm(p.floorJoist.sec.D) / 2, Z(W / 2), flip, "#8b95a3"));
+        ceilJs.forEach(({ x, flip }, i) =>
+          chZ(member(`${M} 천장 Joist #${i + 1}`), p.ceilJoist.sec, jspan, x, H - mm(p.ceilJoist.sec.D) / 2, Z(W / 2), flip, "#6d7683"));
+
+        // 단변 개구부: 창문은 모든 모듈 기본 / 현관문은 기본 모듈 + on·off
+        const buildOpening = (side, label, width, zc0, sill, head, hasSill) => {
+          const zc = Math.min(Math.max(zc0, cz + width / 2 + 0.05), W - cz - width / 2 - 0.05);
+          const z0 = zc - width / 2, z1o = zc + width / 2;
+          const xLine = side === "A" ? fD / 2 : L - fD / 2;
+          const headEff = Math.min(Math.max(head, sill + 0.3), hj - 0.05);
+          const g = member(`${M} ${label} 프레임`);
+          [z0 + fB / 2, z1o - fB / 2].forEach((z) => tubeY(g, hj, xLine, y0 + hj / 2, Z(z), fD, fB, fT, "#c9b458"));
+          tubeZ(g, width - 2 * fB, xLine, y0 + headEff - fB / 2, Z(zc), fD, fB, fT, "#c9b458");
+          if (hasSill) tubeZ(g, width - 2 * fB, xLine, y0 + sill + fB / 2, Z(zc), fD, fB, fT, "#c9b458");
+          openings[side] = [z0, z1o];
+        };
+        if (p.win.on) buildOpening("A", "창문", p.win.width, W / 2, p.win.sill, p.win.head, true);
+        if (isBase && p.door.on) buildOpening("B", "현관문", p.door.width, p.door.center, 0, p.door.head, false);
+
+        const passageCut = [px - pw / 2, px + pw / 2];
+        const buildPassage = (zLine, tag) => {
+          const g = member(`${M} 통로 프레임 (${tag})`);
+          [px - pw / 2 + fB / 2, px + pw / 2 - fB / 2].forEach((x) => tubeY(g, hj, x, y0 + hj / 2, zLine, fB, fD, fT, "#c9b458"));
+          tubeX(g, pw - 2 * fB, px, y0 + Math.min(p.passage.head, hj - 0.05) - fB / 2, zLine, fD, fB, fT, "#c9b458");
+        };
+        if (openLow) buildPassage(Z(fD / 2), "결합면 z0");
+        if (openHigh) buildPassage(Z(W - fD / 2), "결합면 z1");
+
+        if (p.wall.on) {
+          const sB = mm(p.wall.stud.B), sD = mm(p.wall.stud.D);
+          const rn = p.wall.runner;
+          const rB = mm(rn.B);
+          const studH = y1 - y0 - 2 * mm(rn.t);
+          const yStud = y0 + mm(rn.t) + studH / 2;
+          const yMid = y0 + (y1 - y0) * p.wall.bridge.ratio;
+          const runnerCol = "#4f7d6d", studCol = "#7fae9c", brCol = "#3f6b5c";
+          let sn = 0;
+
+          const fillSeg = (a, b, place) => {
+            if (b - a < sB * 1.1) return;
+            place(a + sB / 2);
+            if (b - a > sB * 2.2) place(b - sB / 2);
+            const sp = mm(p.wall.spacing);
+            for (let u = a + sp; u < b - sB * 1.5; u += sp) if (u > a + sB * 1.5) place(u);
+          };
+
+          [[sD / 2, openLow], [W - sD / 2, openHigh]].forEach(([z, hasPassage]) => {
+            const cuts = [];
+            if (p.midCol.on) cuts.push([xm - mX / 2, xm + mX / 2]);
+            if (hasPassage) cuts.push(passageCut);
+            subtractIntervals(cx, L - cx, cuts).forEach(([a, b]) => {
+              if (b - a <= 0.02) return;
+              const gr = member(`${M} Runner(장변)`);
+              runnerU(gr, rn, b - a, (a + b) / 2, y0 + rB / 2, Z(z), "x", "up", runnerCol);
+              runnerU(gr, rn, b - a, (a + b) / 2, y1 - rB / 2, Z(z), "x", "down", runnerCol);
+              if (p.wall.bridge.on) bridgeCh(member(`${M} 보강채널(장변)`), p.wall.bridge.sec, b - a, (a + b) / 2, yMid, Z(z), "x", brCol);
+              fillSeg(a, b, (u) => studMesh(member(`${M} C스터드 #${++sn}`), p.wall.stud, studH, u, yStud, Z(z), "x", studCol));
+            });
+          });
+
+          [["A", sD / 2], ["B", L - sD / 2]].forEach(([side, x]) => {
+            const op = openings[side];
+            const segs = op ? [[cz, op[0]], [op[1], W - cz]] : [[cz, W - cz]];
+            segs.forEach(([a, b]) => {
+              if (b - a <= 0.02) return;
+              const gr = member(`${M} Runner(단변)`);
+              runnerU(gr, rn, b - a, x, y0 + rB / 2, Z((a + b) / 2), "z", "up", runnerCol);
+              runnerU(gr, rn, b - a, x, y1 - rB / 2, Z((a + b) / 2), "z", "down", runnerCol);
+              if (p.wall.bridge.on) bridgeCh(member(`${M} 보강채널(단변)`), p.wall.bridge.sec, b - a, x, yMid, Z((a + b) / 2), "z", brCol);
+              fillSeg(a, b, (u) => studMesh(member(`${M} C스터드 #${++sn}`), p.wall.stud, studH, x, yStud, Z(u), "z", studCol));
+            });
+          });
+        }
+      }
+
+      // ARC (기본 모듈만)
+      if (isBase && p.showARC) {
+        const R = arcRects;
+        const addRoom = (name, boxes, color, yB, yT, opacity = 0.25) => {
+          const valid = (boxes || []).filter((r) => r && r[1] - r[0] > 0.03 && r[3] - r[2] > 0.03);
+          if (!valid.length || yT - yB <= 0.02) return;
+          const g = member(`Room — ${name}`);
+          const mat = new THREE.MeshLambertMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide });
+          const lineMat = new THREE.LineBasicMaterial({ color });
+          rectsToLoops(valid).forEach((loop) => {
+            const shape = new THREE.Shape();
+            shape.moveTo(loop[0][0], loop[0][1]);
+            for (let i = 1; i < loop.length; i++) shape.lineTo(loop[i][0], loop[i][1]);
+            shape.closePath();
+            const geo = new THREE.ExtrudeGeometry(shape, { depth: yT - yB, bevelEnabled: false });
+            geo.rotateX(Math.PI / 2);      // 압출축 → 세로(y)
+            geo.translate(0, yT, zOff);
+            g.add(new THREE.Mesh(geo, mat));
+            g.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 5), lineMat));
+          });
+        };
+        const ry0 = R.y0, ry1 = R.y1;
+        if (p.arc.roomsOn) {
+          if (R.shaftRect) addRoom("샤프트", [R.shaftRect], "#d06060", ry0, ry1);
+          if (R.bathBoxes.length) addRoom("화장실", R.bathBoxes, "#5fb0c9", ry0, ry1);
+          if (R.bedRect) addRoom("침실", [R.bedRect], "#9a86c9", ry0, ry1);
+          if (R.kitchenBoxes.length) addRoom("주방", R.kitchenBoxes, "#c9a15f", ry0, ry1);
+          if (R.restBoxes.length) addRoom("거실·현관 (잔여)", R.restBoxes, "#6f9a6f", ry0, ry1);
+        }
+
+        // ── 건식바닥 (Dry Floor) — 구조부재 내측, 레이어 적층 ──
+        const F = p.arc.floor;
+        if (F.on) {
+          const edgeThin = new THREE.LineBasicMaterial({ color: "#12151a" });
+          const addSlab = (name, rects, yB, yT, color) => {
+            const valid = (rects || []).filter((r) => r && r[1] - r[0] > 0.03 && r[3] - r[2] > 0.03);
+            if (!valid.length || yT - yB <= 0.0005) return;
+            const g = member(name);
+            const mat = new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide });
+            rectsToLoops(valid).forEach((loop) => {
+              const shape = new THREE.Shape();
+              shape.moveTo(loop[0][0], loop[0][1]);
+              for (let i = 1; i < loop.length; i++) shape.lineTo(loop[i][0], loop[i][1]);
+              shape.closePath();
+              const geo = new THREE.ExtrudeGeometry(shape, { depth: yT - yB, bevelEnabled: false });
+              geo.rotateX(Math.PI / 2);
+              geo.translate(0, yT, zOff);
+              g.add(new THREE.Mesh(geo, mat));
+              g.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 5), edgeThin));
+            });
+          };
+          const stack = (tag, rects, layers) => {
+            let yAcc = ry0;
+            layers.forEach(([nm, tmm, col]) => {
+              const t = tmm / 1000;
+              addSlab(`바닥 — ${tag} · ${nm} (${tmm}mm)`, rects, yAcc, yAcc + t, col);
+              yAcc += t;
+            });
+          };
+          stack("일반부", R.floorGenRects, [
+            ["하지보드", F.gen.board, "#a67c52"],
+            ["단열·완충재", F.gen.insul, "#d8c766"],
+            ["건식난방 패널", F.gen.heat, "#c25b4e"],
+            ["마감보드", F.gen.top, "#b8a98c"],
+            ["바닥 마감재", F.gen.fin, "#7a6455"],
+          ]);
+          if (R.bathFloorRects.length) stack("화장실부", R.bathFloorRects, [
+            ["방수 하지보드", F.bath.board, "#a67c52"],
+            ["도막방수", F.bath.wp, "#3f8f7a"],
+            ["채움·구배층", F.bath.fill, "#9aa0a8"],
+            ["타일 마감", F.bath.tile, "#6fa3b8"],
+          ]);
+          // 샤프트: 바닥 개구 표시
+          if (R.shaftRect) {
+            const [sx0, sx1, sz0, sz1] = R.shaftRect;
+            const g = member("바닥 — 샤프트 개구");
+            const pts = [
+              new THREE.Vector3(sx0, ry0 + 0.002, Z(sz0)), new THREE.Vector3(sx1, ry0 + 0.002, Z(sz0)),
+              new THREE.Vector3(sx1, ry0 + 0.002, Z(sz0)), new THREE.Vector3(sx1, ry0 + 0.002, Z(sz1)),
+              new THREE.Vector3(sx1, ry0 + 0.002, Z(sz1)), new THREE.Vector3(sx0, ry0 + 0.002, Z(sz1)),
+              new THREE.Vector3(sx0, ry0 + 0.002, Z(sz1)), new THREE.Vector3(sx0, ry0 + 0.002, Z(sz0)),
+              new THREE.Vector3(sx0, ry0 + 0.002, Z(sz0)), new THREE.Vector3(sx1, ry0 + 0.002, Z(sz1)),
+              new THREE.Vector3(sx1, ry0 + 0.002, Z(sz0)), new THREE.Vector3(sx0, ry0 + 0.002, Z(sz1)),
+            ];
+            const geo = new THREE.BufferGeometry().setFromPoints(pts);
+            g.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: "#d06060" })));
+          }
+        }
+
+        // ── 습식존 구획벽: 샤프트+화장실을 감싸는 LGS + 내화보드 ply ──
+        const WW = p.arc.wetWall;
+        if (WW.on && R.shaftRect) {
+          const regionRects = [R.shaftRect];
+          const inRegion = (x, z) => regionRects.some(([a, b, c, d]) => x > a + 1e-6 && x < b - 1e-6 && z > c + 1e-6 && z < d - 1e-6);
+          const inset = p.wall.on ? mm(p.wall.stud.D) : 0.05;
+          const bx0 = inset, bx1 = L - inset, bz0 = inset, bz1 = W - inset;
+          const sB = mm(p.wall.stud.B), sD = mm(p.wall.stud.D);
+          const rn = p.wall.runner, rB = mm(rn.B);
+          const studH2 = ry1 - ry0 - 2 * mm(rn.t);
+          const yStud2 = ry0 + mm(rn.t) + studH2 / 2;
+          const bt = mm(WW.boardT);
+          const plyCols = ["#d78fa2", "#c56f86", "#a85670"];
+          const sp2 = mm(p.wall.spacing);
+
+          rectsToLoops(regionRects).forEach((loop) => {
+            for (let i = 0; i < loop.length; i++) {
+              const pA = loop[i], pB = loop[(i + 1) % loop.length];
+              const xRun = Math.abs(pB[1] - pA[1]) < 1e-6;
+              const len = xRun ? Math.abs(pB[0] - pA[0]) : Math.abs(pB[1] - pA[1]);
+              if (len < 0.12) continue;
+              if (xRun) {
+                const zc = pA[1];
+                if (Math.abs(zc - bz0) < 0.02 || Math.abs(zc - bz1) < 0.02) continue; // 외벽선 → 제외
+                const a = Math.min(pA[0], pB[0]), b = Math.max(pA[0], pB[0]);
+                const sideOut = inRegion((a + b) / 2, zc + 0.03) ? -1 : 1;
+                const gW = member("샤프트 구획벽 — LGS (장변방향)");
+                // 러너: 장변방향은 코너까지 연장(런), 단변방향이 여기에 맞닿음
+                runnerU(gW, rn, len, (a + b) / 2, ry0 + rB / 2, Z(zc), "x", "up", "#4f7d6d");
+                runnerU(gW, rn, len, (a + b) / 2, ry1 - rB / 2, Z(zc), "x", "down", "#4f7d6d");
+                studMesh(gW, p.wall.stud, studH2, a + sB / 2, yStud2, Z(zc), "x", "#7fae9c");
+                if (len > sB * 2.2) studMesh(gW, p.wall.stud, studH2, b - sB / 2, yStud2, Z(zc), "x", "#7fae9c");
+                for (let u = a + sp2; u < b - sB * 1.5; u += sp2) if (u > a + sB * 1.5) studMesh(gW, p.wall.stud, studH2, u, yStud2, Z(zc), "x", "#7fae9c");
+                for (let k = 0; k < WW.ply; k++) {
+                  const off = sideOut * (sD / 2 + bt / 2 + k * bt);
+                  const gB = member(`내화보드 ${k + 1}ply (${WW.boardT}mm)`);
+                  addBox(gB, len, ry1 - ry0, bt, (a + b) / 2, (ry0 + ry1) / 2, Z(zc + off), plyCols[k % 3]);
+                }
+              } else {
+                const xc = pA[0];
+                if (Math.abs(xc - bx0) < 0.02 || Math.abs(xc - bx1) < 0.02) continue;
+                const a = Math.min(pA[1], pB[1]), b = Math.max(pA[1], pB[1]);
+                const sideOut = inRegion(xc + 0.03, (a + b) / 2) ? -1 : 1;
+                const gW = member("샤프트 구획벽 — LGS (단변방향)");
+                // 러너: 단변방향은 장변 러너에 맞닿도록 폭(D)만큼 짧게 절단
+                const rD = mm(rn.D);
+                const cut = Math.min(rD, len * 0.45);
+                const la = a + cut, lb2 = b;
+                const lenS = Math.max(lb2 - la, 0.05);
+                runnerU(gW, rn, lenS, xc, ry0 + rB / 2, Z((la + lb2) / 2), "z", "up", "#4f7d6d");
+                runnerU(gW, rn, lenS, xc, ry1 - rB / 2, Z((la + lb2) / 2), "z", "down", "#4f7d6d");
+                studMesh(gW, p.wall.stud, studH2, xc, yStud2, Z(a + sB / 2), "z", "#7fae9c");
+                if (len > sB * 2.2) studMesh(gW, p.wall.stud, studH2, xc, yStud2, Z(b - sB / 2), "z", "#7fae9c");
+                for (let u = a + sp2; u < b - sB * 1.5; u += sp2) if (u > a + sB * 1.5) studMesh(gW, p.wall.stud, studH2, xc, yStud2, Z(u), "z", "#7fae9c");
+                for (let k = 0; k < WW.ply; k++) {
+                  const off = sideOut * (sD / 2 + bt / 2 + k * bt);
+                  const gB = member(`내화보드 ${k + 1}ply (${WW.boardT}mm)`);
+                  addBox(gB, bt, ry1 - ry0, len, xc + off, (ry0 + ry1) / 2, Z((a + b) / 2), plyCols[k % 3]);
+                }
+              }
+            }
+          });
+        }
+      }
+    };
+
+    for (let m = 0; m < p.modules; m++) {
+      buildModule(m * W, m === 0, `M${m + 1}`, p.modules > 1 && m > 0, p.modules > 1 && m < p.modules - 1);
+    }
+
+    const Wtot = W * p.modules;
+    const grid = new THREE.GridHelper(Math.max(L, Wtot) * 2.2, 24, 0x3a414c, 0x262b32);
+    grid.position.set(L / 2, -0.01, Wtot / 2);
+    groundGroup.add(grid);
+
+    if (!t3.targetInit) {
+      orbit.target.set(L / 2, H / 2, Wtot / 2);
+      orbit.goal.copy(orbit.target);
+      t3.targetInit = true;
+    }
+  }, [p, derived, floorJs, ceilJs, arcRects]);
+
+  /* ── 클리핑 ── */
+  useEffect(() => {
+    const t3 = threeRef.current;
+    if (!t3) return;
+    const planes = [];
+    const mk = (axis, size) => {
+      const c = p.clip[axis];
+      if (!c.on) return;
+      const d = c.pos * size;
+      const n = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }[axis];
+      const v = new THREE.Vector3(...n);
+      planes.push(c.flip ? new THREE.Plane(v.clone(), -d) : new THREE.Plane(v.clone().negate(), d));
+    };
+    mk("x", p.L); mk("y", p.H); mk("z", p.W * p.modules);
+    t3.renderer.clippingPlanes = planes;
+  }, [p.clip, p.L, p.H, p.W, p.modules]);
+
+  const setDim = (k) => (v) => setP((pr) => ({ ...pr, [k]: v }));
+  const setClip = (axis, patch) => setP((pr) => ({ ...pr, clip: { ...pr.clip, [axis]: { ...pr.clip[axis], ...patch } } }));
+  const setMid = (patch) => setP((pr) => ({ ...pr, midCol: { ...pr.midCol, ...patch } }));
+  const setWall = (patch) => setP((pr) => ({ ...pr, wall: { ...pr.wall, ...patch } }));
+  const setWin = (patch) => setP((pr) => ({ ...pr, win: { ...pr.win, ...patch } }));
+  const setDoor = (patch) => setP((pr) => ({ ...pr, door: { ...pr.door, ...patch } }));
+  const setArc = (room, patch) => setP((pr) => ({ ...pr, arc: { ...pr.arc, [room]: { ...pr.arc[room], ...patch } } }));
+  const setFloor = (patch) => setArc("floor", patch);
+  const setFloorLayer = (part, key, v) =>
+    setP((pr) => ({ ...pr, arc: { ...pr.arc, floor: { ...pr.arc.floor, [part]: { ...pr.arc.floor[part], [key]: v } } } }));
+  const toggle = (id) => setOpen((o) => ({ ...o, [id]: !o[id] }));
+
+  const clipRow = (axis, label) => {
+    const c = p.clip[axis];
+    return (
+      <div key={axis} style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 6 }}>
+        <label style={{ display: "flex", gap: 4, alignItems: "center", width: 100, fontSize: 12, cursor: "pointer" }}>
+          <input type="checkbox" checked={c.on} onChange={(e) => setClip(axis, { on: e.target.checked })} />
+          {label}
+        </label>
+        <input
+          type="range" min="0" max="1" step="0.01" value={c.pos} disabled={!c.on}
+          onChange={(e) => setClip(axis, { pos: parseFloat(e.target.value) })}
+          style={{ flex: 1, accentColor: ACCENT, cursor: "pointer", opacity: c.on ? 1 : 0.35 }}
+        />
+        <label style={{ display: "flex", gap: 3, alignItems: "center", fontSize: 11, color: "#8a94a3", cursor: "pointer" }}>
+          <input type="checkbox" checked={c.flip} disabled={!c.on} onChange={(e) => setClip(axis, { flip: e.target.checked })} />
+          반전
+        </label>
+      </div>
+    );
+  };
+
+  const R = arcRects;
+
+  return (
+    <div id="mpd-root" style={{
+      display: "flex", flexDirection: narrow ? "column-reverse" : "row",
+      width: "100%", height: "100vh", overflow: "hidden",
+      background: "#14161a", color: "#e8e6e0",
+      fontFamily: "'Segoe UI', 'Malgun Gothic', system-ui, sans-serif", fontSize: 13,
+    }}>
+      <style>{`@supports (height: 100dvh) { #mpd-root { height: 100dvh; } }`}</style>
+      <div style={narrow
+        ? { width: "100%", flex: "1 1 auto", minHeight: 0, overflowY: "auto", borderTop: "1px solid #2a2e35", WebkitOverflowScrolling: "touch", overscrollBehavior: "contain" }
+        : { width: 360, minWidth: 320, flex: "0 0 auto", borderRight: "1px solid #2a2e35", overflowY: "auto", overscrollBehavior: "contain" }}>
+        <div style={{ padding: "12px 14px", borderBottom: "1px solid #2a2e35", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div>
+            <div style={{ ...S.mono, fontSize: 10, letterSpacing: "0.14em", color: "#8a94a3", marginBottom: 4 }}>
+              {UNIT_NAMES[p.modules - 1]} TYPE · 모듈 {p.modules} EA
+            </div>
+            <h1 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>Modular Prototype Design</h1>
+          </div>
+          <button style={S.btn} onClick={() => setP(STANDARD)}>표준값 리셋</button>
+        </div>
+
+        <Group id="outline" no="01" title="모듈 사이즈 · 구성" right={`${p.W.toFixed(2)}×${p.L.toFixed(1)}×${p.H.toFixed(2)}m`} open={open.outline} onToggle={toggle}>
+          <NumSlider label="폭 W" value={p.W} min={2.4} max={4.5} step={0.05} unit="m" onChange={setDim("W")} />
+          <NumSlider label="길이 L" value={p.L} min={3.0} max={9.0} step={0.1} unit="m" onChange={setDim("L")} />
+          <NumSlider label="높이 H" value={p.H} min={2.6} max={4.5} step={0.05} unit="m" onChange={setDim("H")} />
+          <div style={{ marginBottom: 8 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+              <span style={{ fontSize: 12, color: "#aab3bf" }}>모듈 수</span>
+              <span style={{ ...S.mono, fontSize: 12 }}>{p.modules} EA</span>
+            </div>
+            <div style={{ display: "flex", gap: 6 }}>
+              {[1, 2, 3].map((n) => (
+                <button
+                  key={n}
+                  onClick={() => setP((pr) => ({ ...pr, modules: n }))}
+                  style={{
+                    flex: 1, padding: "7px 0", cursor: "pointer", fontSize: 11,
+                    fontFamily: "ui-monospace, monospace",
+                    border: "1px solid " + (p.modules === n ? ACCENT : "#3a414c"),
+                    background: p.modules === n ? "rgba(255,106,0,0.14)" : "transparent",
+                    color: p.modules === n ? ACCENT : "#aab3bf",
+                  }}
+                >{n} · {UNIT_NAMES[n - 1]}</button>
+              ))}
+            </div>
+          </div>
+          <div style={S.hint}>1EA 스튜디오 · 2EA 1BED · 3EA 2BED (장변 결합) · 표준값 4.20×7.8×4.00 m</div>
+        </Group>
+
+        <Group id="view" no="VW" title="뷰 · 단면 (클리핑) — 전 분야 공통" right={Object.values(p.clip).some((c) => c.on) ? "ON" : ""} open={open.view} onToggle={toggle}>
+          {clipRow("x", "X (길이방향)")}
+          {clipRow("y", "Y (높이방향)")}
+          {clipRow("z", "Z (폭방향)")}
+        </Group>
+
+        <DisciplineBanner label="STR" note="구조 — 일괄 표시" on={p.showSTR} onToggle={(v) => setP((pr) => ({ ...pr, showSTR: v }))} />
+
+        <Group id="str1" no="S1" title="메인 구조부재" open={open.str1} onToggle={toggle}>
+          <NumSlider label="각형강관 코너 R (×t)" value={p.rFactor} min={1.0} max={3.0} step={0.1} unit="×t" onChange={(v) => setP((pr) => ({ ...pr, rFactor: v }))} />
+
+          <div style={S.sub}>
+            <div style={{ ...S.subHead, color: "#c9611b" }}>
+              메인기둥 <span style={{ fontWeight: 400, fontSize: 11, color: "#8a94a3" }}>4 EA · 전체높이</span>
+              <label style={S.chk}>
+                <input type="checkbox" checked={p.col.rot} onChange={(e) => setP((pr) => ({ ...pr, col: { ...pr.col, rot: e.target.checked } }))} />
+                90° 회전
+              </label>
+            </div>
+            <SectionPicker prefix="□-" list={RHS_LIST} sec={p.col} onChange={(sec) => setP((pr) => ({ ...pr, col: { ...sec, rot: pr.col.rot } }))} />
+          </div>
+
+          <div style={S.sub}>
+            <div style={{ ...S.subHead, color: "#e08a3c" }}>
+              <input type="checkbox" checked={p.midCol.on} onChange={(e) => setMid({ on: e.target.checked })} style={{ cursor: "pointer" }} />
+              중간기둥 + 중간보
+              {p.midCol.on && (
+                <label style={S.chk}>
+                  <input type="checkbox" checked={p.midCol.rot} onChange={(e) => setMid({ rot: e.target.checked })} />
+                  90° 회전
+                </label>
+              )}
+            </div>
+            {p.midCol.on && (
+              <>
+                <NumSlider label="위치 (단부 기준)" value={p.midCol.x} min={0.5} max={Math.max(0.6, p.L - 0.5)} step={0.05} unit="m" onChange={(v) => setMid({ x: v })} />
+                <div style={{ fontSize: 11, color: "#8a94a3", marginBottom: 4 }}>기둥 규격</div>
+                <SectionPicker prefix="□-" list={RHS_LIST} sec={p.midCol.sec} onChange={(sec) => setMid({ sec })} />
+                <div style={{ fontSize: 11, color: "#8a94a3", marginBottom: 4 }}>중간보 규격 (상·하부)</div>
+                <SectionPicker prefix="□-" list={RHS_LIST} sec={p.midCol.beam} onChange={(beam) => setMid({ beam })} />
+              </>
+            )}
+          </div>
+
+          <div style={S.sub}>
+            <div style={{ ...S.subHead, color: "#5c7d99" }}>테두리보 (장변)</div>
+            <SectionPicker prefix="□-" list={RHS_LIST} sec={p.edgeL} onChange={(sec) => setP((pr) => ({ ...pr, edgeL: sec }))} />
+          </div>
+          <div style={S.sub}>
+            <div style={{ ...S.subHead, color: "#5c7d99" }}>테두리보 (단변)</div>
+            <SectionPicker prefix="□-" list={RHS_LIST} sec={p.edgeS} onChange={(sec) => setP((pr) => ({ ...pr, edgeS: sec }))} />
+          </div>
+
+          <JoistLayer j={p.floorJoist} label="바닥 Joist" count={floorJs.length} color="#8b95a3"
+            note="양단 등맞댐 고정 · 중간보 기점 구간 분할"
+            onSet={(patch) => setP((pr) => ({ ...pr, floorJoist: { ...pr.floorJoist, ...patch } }))} />
+          <JoistLayer j={p.ceilJoist} label="천장 Joist" count={ceilJs.length} color="#6d7683"
+            note="양단 등맞댐 고정 · 모듈 상단 밀착"
+            onSet={(patch) => setP((pr) => ({ ...pr, ceilJoist: { ...pr.ceilJoist, ...patch } }))} />
+        </Group>
+
+        <Group id="str2" no="S2" title="2차 부재 — LGS · 개구부" right={p.wall.on ? `@${p.wall.spacing}` : ""} open={open.str2} onToggle={toggle}>
+          <div style={S.sub}>
+            <div style={{ ...S.subHead, color: "#7fae9c" }}>
+              <input type="checkbox" checked={p.wall.on} onChange={(e) => setWall({ on: e.target.checked })} style={{ cursor: "pointer" }} />
+              LGS Wall (C스터드 + Runner)
+            </div>
+            {p.wall.on && (
+              <>
+                <div style={{ fontSize: 11, color: "#8a94a3", marginBottom: 4 }}>스터드 규격 (춤×플랜지)</div>
+                <SectionPicker prefix="C-" list={STUD_LIST} sec={p.wall.stud} onChange={(stud) => setWall({ stud })} fields={["D", "B"]} />
+                <div style={{ fontSize: 11, color: "#8a94a3", margin: "6px 0 4px" }}>Runner(Track) 기성규격 (폭×플랜지)</div>
+                <SectionPicker prefix="U-" list={RUNNER_LIST} sec={p.wall.runner} onChange={(runner) => setWall({ runner })} fields={["D", "B"]} />
+                <NumSlider label="스터드 내부 간격" value={p.wall.spacing} min={300} max={900} step={50} unit="mm" onChange={(v) => setWall({ spacing: v })} />
+                <label style={{ ...S.chk, fontSize: 12, margin: "6px 0" }}>
+                  <input type="checkbox" checked={p.wall.bridge.on} onChange={(e) => setWall({ bridge: { ...p.wall.bridge, on: e.target.checked } })} />
+                  중간 보강채널 (Bridging · 스터드 관통)
+                </label>
+                {p.wall.bridge.on && (
+                  <>
+                    <div style={{ fontSize: 11, color: "#8a94a3", marginBottom: 4 }}>보강채널 규격 (춤×플랜지)</div>
+                    <SectionPicker prefix="CR-" list={BRACE_LIST} sec={p.wall.bridge.sec} onChange={(sec) => setWall({ bridge: { ...p.wall.bridge, sec } })} fields={["D", "B"]} />
+                    <NumSlider label="높이비" value={p.wall.bridge.ratio} min={0.2} max={0.8} step={0.05} unit="h" onChange={(v) => setWall({ bridge: { ...p.wall.bridge, ratio: v } })} />
+                  </>
+                )}
+              </>
+            )}
+          </div>
+
+          <div style={{ fontSize: 11, color: "#8a94a3", margin: "8px 0 4px" }}>개구부 프레임 규격 (골조보다 소형)</div>
+          <SectionPicker prefix="□-" list={RHS_LIST} sec={p.openSec} onChange={(sec) => setP((pr) => ({ ...pr, openSec: sec }))} />
+
+          <div style={S.sub}>
+            <div style={{ ...S.subHead, color: "#c9b458" }}>
+              <input type="checkbox" checked={p.win.on} onChange={(e) => setWin({ on: e.target.checked })} style={{ cursor: "pointer" }} />
+              창문 — 단변 A <span style={{ fontWeight: 400, fontSize: 11, color: "#8a94a3" }}>중앙 고정 · 전 모듈 기본</span>
+            </div>
+            {p.win.on && (
+              <>
+                <NumSlider label="폭 (양측 확장)" value={p.win.width} min={0.6} max={Math.max(0.7, p.W - 0.9)} step={0.05} unit="m" onChange={(v) => setWin({ width: v })} />
+                <NumSlider label="하단 높이" value={p.win.sill} min={0} max={1.5} step={0.05} unit="m" onChange={(v) => setWin({ sill: v })} />
+                <NumSlider label="상단 높이" value={p.win.head} min={1.2} max={3.0} step={0.05} unit="m" onChange={(v) => setWin({ head: v })} />
+              </>
+            )}
+          </div>
+
+          <div style={S.sub}>
+            <div style={{ ...S.subHead, color: "#c9b458" }}>
+              <input type="checkbox" checked={p.door.on} onChange={(e) => setDoor({ on: e.target.checked })} style={{ cursor: "pointer" }} />
+              현관문 — 단변 B <span style={{ fontWeight: 400, fontSize: 11, color: "#8a94a3" }}>M1 전용 · 탈착 가능</span>
+            </div>
+            {p.door.on && (
+              <>
+                <NumSlider label="폭" value={p.door.width} min={0.7} max={1.2} step={0.05} unit="m" onChange={(v) => setDoor({ width: v })} />
+                <NumSlider label="중심 위치" value={p.door.center} min={0.5} max={Math.max(0.6, p.W - 0.5)} step={0.05} unit="m" onChange={(v) => setDoor({ center: v })} />
+                <NumSlider label="상단 높이" value={p.door.head} min={1.9} max={2.4} step={0.05} unit="m" onChange={(v) => setDoor({ head: v })} />
+              </>
+            )}
+          </div>
+
+          {p.modules > 1 && (
+            <div style={S.sub}>
+              <div style={{ ...S.subHead, color: "#c9b458" }}>통로 개구부 — 모듈 결합면</div>
+              <NumSlider label="폭" value={p.passage.width} min={0.7} max={1.5} step={0.05} unit="m" onChange={(v) => setP((pr) => ({ ...pr, passage: { ...pr.passage, width: v } }))} />
+              <NumSlider label="중심 위치 (단부 기준)" value={p.passage.x} min={0.5} max={Math.max(0.6, p.L - 0.5)} step={0.05} unit="m" onChange={(v) => setP((pr) => ({ ...pr, passage: { ...pr.passage, x: v } }))} />
+              <NumSlider label="상단 높이" value={p.passage.head} min={1.9} max={2.4} step={0.05} unit="m" onChange={(v) => setP((pr) => ({ ...pr, passage: { ...pr.passage, head: v } }))} />
+            </div>
+          )}
+        </Group>
+
+        <DisciplineBanner label="ARC" note="건축 — 일괄 표시" on={p.showARC} onToggle={(v) => setP((pr) => ({ ...pr, showARC: v }))} />
+
+        <Group id="arc1" no="A1" title="Room 구획" right={p.ghost ? "구조 반투명" : ""} open={open.arc1} onToggle={toggle}>
+          <label style={{ ...S.chk, fontSize: 12, marginBottom: 6 }}>
+            <input type="checkbox" checked={p.arc.roomsOn} onChange={(e) => setP((pr) => ({ ...pr, arc: { ...pr.arc, roomsOn: e.target.checked } }))} />
+            Room 일괄 표시 (개별 설정 유지)
+          </label>
+          <label style={{ ...S.chk, fontSize: 12, marginBottom: 8 }}>
+            <input type="checkbox" checked={p.ghost} onChange={(e) => setP((pr) => ({ ...pr, ghost: e.target.checked }))} />
+            구조체 반투명 보기 (건축 계획 모드)
+          </label>
+
+          <div style={S.sub}>
+            <div style={{ ...S.subHead, color: "#d06060" }}>
+              <input type="checkbox" checked={p.arc.shaft.on} onChange={(e) => setArc("shaft", { on: e.target.checked })} style={{ cursor: "pointer" }} />
+              샤프트 <span style={S.dim}>{R.dims(R.shaftRect)}</span>
+              <span style={{ fontWeight: 400, fontSize: 11, color: "#8a94a3" }}>현관측 고정·우선</span>
+            </div>
+            {p.arc.shaft.on && (
+              <>
+                <NumSlider label="폭 (단변 방향)" value={p.arc.shaft.w} min={0.5} max={2.0} step={0.05} unit="m" onChange={(v) => setArc("shaft", { w: v })} />
+                <NumSlider label="깊이 (장변 방향)" value={p.arc.shaft.d} min={0.5} max={2.0} step={0.05} unit="m" onChange={(v) => setArc("shaft", { d: v })} />
+              </>
+            )}
+          </div>
+
+          <div style={S.sub}>
+            <div style={{ ...S.subHead, color: "#5fb0c9" }}>
+              <input type="checkbox" checked={p.arc.bath.on} onChange={(e) => setArc("bath", { on: e.target.checked })} style={{ cursor: "pointer" }} />
+              화장실 <span style={S.dim}>{R.bathBoxes.length ? `${R.area(R.bathBoxes).toFixed(2)}m²` : ""}</span>
+              <span style={{ fontWeight: 400, fontSize: 11, color: "#8a94a3" }}>이동 가능</span>
+            </div>
+            {p.arc.bath.on && (
+              <>
+                <div style={{ display: "flex", gap: 10, margin: "4px 0 6px", flexWrap: "wrap" }}>
+                  {[["free", "자유 위치"], ["left", "좌 코너"], ["right", "우 코너"]].map(([v, lb]) => (
+                    <label key={v} style={{ display: "flex", gap: 4, alignItems: "center", fontSize: 12, cursor: "pointer" }}>
+                      <input type="radio" checked={p.arc.bath.anchor === v} onChange={() => setArc("bath", { anchor: v })} />{lb}
+                    </label>
+                  ))}
+                </div>
+                {p.arc.bath.anchor === "free" && (
+                  <NumSlider label="위치 (단변 방향)" value={p.arc.bath.z} min={0} max={Math.max(0.1, p.W - p.arc.bath.w - 0.2)} step={0.05} unit="m" onChange={(v) => setArc("bath", { z: v })} />
+                )}
+                <NumSlider label="폭 (단변 방향)" value={p.arc.bath.w} min={1.0} max={Math.max(1.2, p.W - 0.5)} step={0.05} unit="m" onChange={(v) => setArc("bath", { w: v })} />
+                <NumSlider label="깊이 (장변 방향)" value={p.arc.bath.d} min={1.2} max={Math.max(1.4, Math.min(3.5, p.L * 0.45))} step={0.05} unit="m" onChange={(v) => setArc("bath", { d: v })} />
+                <div style={S.hint}>현관측 벽에서 내측으로 채움 · 샤프트와 겹치면 차집합된 단일 형태.</div>
+              </>
+            )}
+          </div>
+
+          <div style={S.sub}>
+            <div style={{ ...S.subHead, color: "#9a86c9" }}>
+              <input type="checkbox" checked={p.arc.bed.on} onChange={(e) => setArc("bed", { on: e.target.checked })} style={{ cursor: "pointer" }} />
+              침실 <span style={S.dim}>{R.dims(R.bedRect)}</span>
+              <span style={{ fontWeight: 400, fontSize: 11, color: "#8a94a3" }}>창측 벽에서 내측 · 전폭</span>
+            </div>
+            {p.arc.bed.on && (
+              <NumSlider label="깊이 (장변 방향)" value={p.arc.bed.d} min={2.0} max={Math.max(2.2, p.L - 1.5)} step={0.05} unit="m" onChange={(v) => setArc("bed", { d: v })} />
+            )}
+          </div>
+
+          <div style={S.sub}>
+            <div style={{ ...S.subHead, color: "#c9a15f" }}>
+              <input type="checkbox" checked={p.arc.kitchen.on} onChange={(e) => setArc("kitchen", { on: e.target.checked })} style={{ cursor: "pointer" }} />
+              주방 <span style={S.dim}>{R.kitchenBoxes.length ? `${R.area(R.kitchenBoxes).toFixed(2)}m²` : ""}</span>
+              <span style={{ fontWeight: 400, fontSize: 11, color: "#8a94a3" }}>장변 면함 (고정)</span>
+            </div>
+            {p.arc.kitchen.on && (
+              <>
+                <NumSlider label="폭 (스트립)" value={p.arc.kitchen.w} min={0.6} max={1.5} step={0.05} unit="m" onChange={(v) => setArc("kitchen", { w: v })} />
+                <NumSlider label="길이 (장변 방향)" value={p.arc.kitchen.len} min={1.0} max={Math.max(1.2, p.L - 1.0)} step={0.05} unit="m" onChange={(v) => setArc("kitchen", { len: v })} />
+                <div style={S.hint}>장변 벽에서 내측으로 채움 · 침실 경계에서 시작, 현관존까지 연장 가능 (상위 Room 차집합).</div>
+              </>
+            )}
+          </div>
+
+          <div style={S.sub}>
+            <div style={{ ...S.subHead, color: "#6f9a6f" }}>
+              <input type="checkbox" checked={p.arc.rest.on} onChange={(e) => setArc("rest", { on: e.target.checked })} style={{ cursor: "pointer" }} />
+              거실·현관 (잔여) <span style={S.dim}>{R.restBoxes.length ? `${R.area(R.restBoxes).toFixed(2)}m²` : ""}</span>
+            </div>
+          </div>
+
+          <div style={S.sub}>
+            <div style={{ ...S.subHead, color: "#d78fa2" }}>
+              <input type="checkbox" checked={p.arc.wetWall.on} onChange={(e) => setArc("wetWall", { on: e.target.checked })} style={{ cursor: "pointer" }} />
+              샤프트 구획벽 <span style={{ fontWeight: 400, fontSize: 11, color: "#8a94a3" }}>샤프트 감쌈</span>
+            </div>
+            {p.arc.wetWall.on && (
+              <>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                  <span style={{ fontSize: 12, color: "#aab3bf" }}>내화보드 두께</span>
+                  <span>
+                    <NumInput value={p.arc.wetWall.boardT} min={9} max={25} step={0.5} onCommit={(v) => setArc("wetWall", { boardT: v })} />
+                    <span style={{ color: "#8a94a3", fontSize: 10, marginLeft: 4 }}>mm</span>
+                  </span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                  <span style={{ fontSize: 12, color: "#aab3bf" }}>보드 겹수 (ply)</span>
+                  <div style={{ display: "flex", gap: 4 }}>
+                    {[1, 2, 3].map((n) => (
+                      <button key={n} onClick={() => setArc("wetWall", { ply: n })}
+                        style={{
+                          width: 34, padding: "4px 0", cursor: "pointer", fontSize: 11,
+                          fontFamily: "ui-monospace, monospace",
+                          border: "1px solid " + (p.arc.wetWall.ply === n ? ACCENT : "#3a414c"),
+                          background: p.arc.wetWall.ply === n ? "rgba(255,106,0,0.14)" : "transparent",
+                          color: p.arc.wetWall.ply === n ? ACCENT : "#aab3bf",
+                        }}>{n}</button>
+                    ))}
+                  </div>
+                </div>
+                <div style={S.hint}>샤프트 외곽 중 실내측 경계에만 생성 (외벽선 제외) · 러너는 장변방향이 연장되고 단변방향이 맞닿는 구성 · 바닥은 벽 두께만큼 후퇴하여 간섭 없음.</div>
+              </>
+            )}
+          </div>
+        </Group>
+
+        <Group id="arc2" no="A2" title="건식바닥 레이어"
+          right={p.arc.floor.on ? `${p.arc.floor.gen.board + p.arc.floor.gen.insul + p.arc.floor.gen.heat + p.arc.floor.gen.top + p.arc.floor.gen.fin}mm` : ""}
+          open={open.arc2} onToggle={toggle}>
+          <label style={{ ...S.chk, fontSize: 12, marginBottom: 6 }}>
+            <input type="checkbox" checked={p.arc.floor.on} onChange={(e) => setFloor({ on: e.target.checked })} />
+            건식바닥 표시 (구조부재 내측 안착)
+          </label>
+          {p.arc.floor.on && (
+            <>
+              <div style={S.sub}>
+                <div style={{ ...S.subHead, color: "#c25b4e" }}>
+                  일반부 <span style={{ fontWeight: 400, fontSize: 11, color: "#8a94a3" }}>침실·거실·주방 공통</span>
+                  <span style={S.dim}>{p.arc.floor.gen.board + p.arc.floor.gen.insul + p.arc.floor.gen.heat + p.arc.floor.gen.top + p.arc.floor.gen.fin}mm</span>
+                </div>
+                {[["fin", "바닥 마감재 (상부)", 2, 40], ["top", "마감보드", 3, 40], ["heat", "건식난방 패널", 10, 120], ["insul", "단열·완충재", 3, 120], ["board", "하지보드 (하부)", 3, 60]].map(([k, lb, mn, mx]) => (
+                  <div key={k} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                    <span style={{ fontSize: 12, color: "#aab3bf" }}>{lb}</span>
+                    <span>
+                      <NumInput value={p.arc.floor.gen[k]} min={mn} max={mx} step={1} onCommit={(v) => setFloorLayer("gen", k, v)} />
+                      <span style={{ color: "#8a94a3", fontSize: 10, marginLeft: 4 }}>mm</span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div style={S.sub}>
+                <div style={{ ...S.subHead, color: "#3f8f7a" }}>
+                  화장실부 <span style={{ fontWeight: 400, fontSize: 11, color: "#8a94a3" }}>방수 구성</span>
+                  <span style={S.dim}>{p.arc.floor.bath.board + p.arc.floor.bath.wp + p.arc.floor.bath.fill + p.arc.floor.bath.tile}mm</span>
+                </div>
+                {[["tile", "타일 마감 (상부)", 3, 40], ["fill", "채움·구배층", 5, 120], ["wp", "도막방수", 1, 20], ["board", "방수 하지보드 (하부)", 3, 60]].map(([k, lb, mn, mx]) => (
+                  <div key={k} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                    <span style={{ fontSize: 12, color: "#aab3bf" }}>{lb}</span>
+                    <span>
+                      <NumInput value={p.arc.floor.bath[k]} min={mn} max={mx} step={1} onCommit={(v) => setFloorLayer("bath", k, v)} />
+                      <span style={{ color: "#8a94a3", fontSize: 10, marginLeft: 4 }}>mm</span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div style={S.hint}>샤프트 구간은 바닥 개구(적색 표시) · 침실·거실·주방은 동일 구성 · 화장실은 별도 방수 구성.</div>
+            </>
+          )}
+        </Group>
+      </div>
+
+      <div style={narrow
+        ? { flex: "0 0 45%", minHeight: 240, position: "relative" }
+        : { flex: "1 1 400px", minWidth: 320, minHeight: 420, position: "relative" }}>
+        <div ref={mountRef} style={{ position: "absolute", inset: 0 }} />
+        <div style={{
+          position: "absolute", top: 10, left: 12, fontSize: 11, color: "#8a94a3",
+          fontFamily: "ui-monospace, monospace", pointerEvents: "none",
+        }}>
+          드래그 회전 · Shift+드래그 이동 · 휠 줌 · 클릭 선택 · 핀치 확대/두 손가락 이동
+        </div>
+
+        {selName && (
+          <div style={{
+            position: "absolute", bottom: 12, left: 12, padding: "6px 10px",
+            background: "rgba(20,22,26,0.85)", border: `1px solid ${ACCENT}`,
+            fontFamily: "ui-monospace, monospace", fontSize: 12, color: "#e8e6e0",
+            pointerEvents: "none",
+          }}>
+            <span style={{ color: ACCENT }}>■ </span>{selName} — 선택 객체 중심 회전
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+_ORIG_END */
+/* ══════════════════════════════════════════════
+   m-BOM 산출 엔진
+   ══════════════════════════════════════════════ */
+
+function calcBOM(p, floorJsCount, ceilJsCount, arcRects) {
+  const { W, L, H, modules: M } = p;
+  const mm = v => v / 1000;
+
+  // 단위중량 계산 (kg/m) — 강재밀도 7850 kg/m³
+  const rhsUW = (B, D, t) => {
+    const b = mm(B), d = mm(D), tv = mm(t);
+    return 7850 * (b * d - (b - 2 * tv) * (d - 2 * tv));
+  };
+  const cUW = (B, D, t) => {
+    const b = mm(B), d = mm(D), tv = mm(t);
+    return 7850 * tv * (b + 2 * (d - tv));
+  };
+
+  // 스터드 길이
+  const eLD = mm(p.edgeL.D), eSD = mm(p.edgeS.D);
+  const band = Math.max(eLD, eSD);
+  const studH = (H - band * 2 - 2 * mm(p.wall.runner.t));
+  const cx = mm(p.col.rot ? p.col.D : p.col.B);
+  const cz = mm(p.col.rot ? p.col.B : p.col.D);
+  const eSB = mm(p.edgeS.B);
+  const mX = mm(p.midCol.rot ? p.midCol.sec.D : p.midCol.sec.B);
+  const bB = mm(p.midCol.beam.B);
+  const xm = Math.min(Math.max(p.midCol.x, cx + 0.3), L - cx - 0.3);
+
+  // 장변 러너/스터드 구간 계산 (개구부/통로 제외 근사)
+  const longWallNet = (L - 2 * cx) * 2; // 양면
+  const shortWallNet = (W - 2 * cz) * 2;
+  const sp = mm(p.wall.spacing);
+  const studPerSeg = (len) => {
+    if (len < mm(p.wall.stud.B) * 1.1) return 0;
+    let cnt = 2; // 양단
+    for (let u = sp; u < len - mm(p.wall.stud.B) * 1.5; u += sp) cnt++;
+    return cnt;
+  };
+
+  const openW = p.win.on ? p.win.width : 0;
+  const doorW = p.door.on ? p.door.width : 0;
+  // 유효 단변 스터드 길이 (개구부 차감 근사)
+  const shortSegs = [];
+  // A면(창문)
+  if (p.win.on) {
+    const half = (W - 2 * cz - openW) / 2;
+    shortSegs.push(half, half);
+  } else {
+    shortSegs.push(W - 2 * cz);
+  }
+  // B면(현관문) — 1번 모듈만
+  if (p.door.on) {
+    const half = (W - 2 * cz - doorW) / 2;
+    shortSegs.push(half, half);
+  } else {
+    shortSegs.push(W - 2 * cz);
+  }
+  // 추가 모듈 단변 (통로 차감 없이 근사)
+  for (let m = 1; m < M; m++) shortSegs.push(W - 2 * cz, W - 2 * cz);
+
+  const totalStuds_long = M * studPerSeg(L - 2 * cx) * 2;
+  const totalStuds_short = shortSegs.reduce((s, seg) => s + studPerSeg(seg), 0);
+  const totalStuds = totalStuds_long + totalStuds_short;
+  const runner_long_m = M * longWallNet;
+  const runner_short_m = M * (W - 2 * cz) * 2; // 근사(개구부 제외 X)
+
+  // 개구부 프레임 수량
+  const winFrameH = (p.win.head - p.win.sill) + mm(p.openSec.B) * 2;
+  const doorFrameH = p.door.head + mm(p.openSec.B) * 2;
+
+  // BOM 항목 배열
+  const items = [];
+  const add = (lv, code, name, spec, mat, unit, qty, uw_per_m, length_m) => {
+    const qty2 = Math.ceil(qty * 10) / 10;
+    const uw = uw_per_m !== null ? parseFloat((uw_per_m * (length_m || 1)).toFixed(2)) : null;
+    const tw = uw !== null ? parseFloat((qty2 * uw).toFixed(1)) : null;
+    items.push({ lv, code, name, spec, mat, unit, qty: qty2, uw, tw });
+  };
+
+  // ── S1: 메인 구조부재 ──────────────────────────
+  // 메인기둥
+  const colUW = rhsUW(p.col.B, p.col.D, p.col.t);
+  add(1, 'S1', '메인기둥', '', '', '', 0, null, 0); // 헤더
+  add(2, 'S1-01', '메인기둥', `□-${p.col.B}×${p.col.D}×${p.col.t}, L=${H.toFixed(2)}m`, 'SS275', 'EA', 4 * M, colUW, H);
+
+  // 테두리보 장변
+  const eLUW = rhsUW(p.edgeL.B, p.edgeL.D, p.edgeL.t);
+  const eLspan = L - 2 * cx;
+  add(2, 'S1-02', '테두리보 (장변·상하)', `□-${p.edgeL.B}×${p.edgeL.D}×${p.edgeL.t}, L=${eLspan.toFixed(2)}m`, 'SS275', 'EA', 4 * M, eLUW, eLspan);
+
+  // 테두리보 단변
+  const eSUW = rhsUW(p.edgeS.B, p.edgeS.D, p.edgeS.t);
+  const eSspan = W - 2 * cz;
+  add(2, 'S1-03', '테두리보 (단변·상하)', `□-${p.edgeS.B}×${p.edgeS.D}×${p.edgeS.t}, L=${eSspan.toFixed(2)}m`, 'SS275', 'EA', 4 * M, eSUW, eSspan);
+
+  // 중간기둥+보
+  if (p.midCol.on) {
+    const mColUW = rhsUW(p.midCol.sec.B, p.midCol.sec.D, p.midCol.sec.t);
+    const mColH = H - 2 * eLD;
+    add(2, 'S1-04', '중간기둥', `□-${p.midCol.sec.B}×${p.midCol.sec.D}×${p.midCol.sec.t}, L=${mColH.toFixed(2)}m`, 'SS275', 'EA', 2 * M, mColUW, mColH);
+    const mBeamUW = rhsUW(p.midCol.beam.B, p.midCol.beam.D, p.midCol.beam.t);
+    const mBeamSpan = W - 2 * mm(p.edgeL.B);
+    add(2, 'S1-05', '중간보 (상·하)', `□-${p.midCol.beam.B}×${p.midCol.beam.D}×${p.midCol.beam.t}, L=${mBeamSpan.toFixed(2)}m`, 'SS275', 'EA', 2 * M, mBeamUW, mBeamSpan);
+  }
+
+  // 바닥/천장 Joist
+  if (p.floorJoist.on) {
+    const fjUW = cUW(p.floorJoist.sec.B, p.floorJoist.sec.D, p.floorJoist.sec.t);
+    const fjSpan = W - 2 * mm(p.edgeL.B);
+    add(2, 'S1-06', '바닥 Joist', `C-${p.floorJoist.sec.D}×${p.floorJoist.sec.B}×${p.floorJoist.sec.t}, L=${fjSpan.toFixed(2)}m`, 'SS275', 'EA', floorJsCount * M, fjUW, fjSpan);
+  }
+  if (p.ceilJoist.on) {
+    const cjUW = cUW(p.ceilJoist.sec.B, p.ceilJoist.sec.D, p.ceilJoist.sec.t);
+    const cjSpan = W - 2 * mm(p.edgeL.B);
+    add(2, 'S1-07', '천장 Joist', `C-${p.ceilJoist.sec.D}×${p.ceilJoist.sec.B}×${p.ceilJoist.sec.t}, L=${cjSpan.toFixed(2)}m`, 'SS275', 'EA', ceilJsCount * M, cjUW, cjSpan);
+  }
+
+  // ── S2: LGS 벽체 ──────────────────────────────
+  if (p.wall.on) {
+    add(1, 'S2', 'LGS 벽체', '', '', '', 0, null, 0);
+    const sUW = cUW(p.wall.stud.B, p.wall.stud.D, p.wall.stud.t);
+    add(2, 'S2-01', 'C스터드', `C-${p.wall.stud.D}×${p.wall.stud.B}×${p.wall.stud.t}, H=${studH.toFixed(2)}m`, 'SGCC', 'EA', totalStuds, sUW, studH);
+    const rUW = cUW(p.wall.runner.B, p.wall.runner.D, p.wall.runner.t);
+    const totalRunnerM = (runner_long_m + runner_short_m);
+    add(2, 'S2-02', 'U-Runner (Track)', `U-${p.wall.runner.D}×${p.wall.runner.B}×${p.wall.runner.t}`, 'SGCC', 'm', totalRunnerM * 2, rUW, 1); // ×2 상하
+    if (p.wall.bridge.on) {
+      const brUW = cUW(p.wall.bridge.sec.B, p.wall.bridge.sec.D, p.wall.bridge.sec.t);
+      const brTotalM = totalRunnerM;
+      add(2, 'S2-03', '보강채널 (Bridging)', `CR-${p.wall.bridge.sec.D}×${p.wall.bridge.sec.B}×${p.wall.bridge.sec.t}`, 'SGCC', 'm', brTotalM, brUW, 1);
+    }
+  }
+
+  // ── S3: 개구부 프레임 ─────────────────────────
+  add(1, 'S3', '개구부 프레임', '', '', '', 0, null, 0);
+  const opUW = rhsUW(p.openSec.B, p.openSec.D, p.openSec.t);
+  if (p.win.on) {
+    // 잭스터드 2ea + 헤더 + 실 (1ea 각각)
+    add(2, 'S3-01', '창문 잭스터드', `□-${p.openSec.B}×${p.openSec.D}×${p.openSec.t}, L=${winFrameH.toFixed(2)}m`, 'SS275', 'EA', 2 * M, opUW, winFrameH);
+    add(2, 'S3-02', '창문 헤더/실 빔', `□-${p.openSec.B}×${p.openSec.D}×${p.openSec.t}, L=${p.win.width.toFixed(2)}m`, 'SS275', 'EA', 2 * M, opUW, p.win.width);
+  }
+  if (p.door.on) {
+    add(2, 'S3-03', '현관문 잭스터드', `□-${p.openSec.B}×${p.openSec.D}×${p.openSec.t}, L=${doorFrameH.toFixed(2)}m`, 'SS275', 'EA', 2, opUW, doorFrameH);
+    add(2, 'S3-04', '현관문 헤더 빔', `□-${p.openSec.B}×${p.openSec.D}×${p.openSec.t}, L=${p.door.width.toFixed(2)}m`, 'SS275', 'EA', 1, opUW, p.door.width);
+  }
+  if (M > 1) {
+    const phH = (p.passage.head) + mm(p.openSec.B) * 2;
+    add(2, 'S3-05', '통로 잭스터드', `□-${p.openSec.B}×${p.openSec.D}×${p.openSec.t}, L=${phH.toFixed(2)}m`, 'SS275', 'EA', 2 * (M - 1) * 2, opUW, phH);
+    add(2, 'S3-06', '통로 헤더 빔', `□-${p.openSec.B}×${p.openSec.D}×${p.openSec.t}, L=${p.passage.width.toFixed(2)}m`, 'SS275', 'EA', (M - 1) * 2, opUW, p.passage.width);
+  }
+
+  // ── A1: 건축 구획 ─────────────────────────────
+  const R = arcRects;
+  const area = R.area;
+  add(1, 'A1', '건축 구획 (ARC)', '', '', '', 0, null, 0);
+  if (R.shaftRect) {
+    const [a, b, c, d] = R.shaftRect;
+    add(2, 'A1-01', '샤프트 (개구)', `${(b-a).toFixed(2)}×${(d-c).toFixed(2)}m`, '–', 'm²', (b-a)*(d-c), null, 0);
+  }
+  if (R.bathBoxes.length) {
+    const ba = area(R.bathBoxes);
+    add(2, 'A1-02', '화장실', `${ba.toFixed(2)}m²`, '–', 'm²', ba, null, 0);
+  }
+  if (R.bedRect) {
+    const [a,b,c,d] = R.bedRect;
+    add(2, 'A1-03', '침실', `${(b-a).toFixed(2)}×${(d-c).toFixed(2)}m`, '–', 'm²', (b-a)*(d-c), null, 0);
+  }
+  if (R.kitchenBoxes.length) {
+    add(2, 'A1-04', '주방', `${area(R.kitchenBoxes).toFixed(2)}m²`, '–', 'm²', area(R.kitchenBoxes), null, 0);
+  }
+  if (R.restBoxes.length) {
+    add(2, 'A1-05', '거실·현관', `${area(R.restBoxes).toFixed(2)}m²`, '–', 'm²', area(R.restBoxes), null, 0);
+  }
+
+  // ── A2: 건식바닥 ──────────────────────────────
+  if (p.arc.floor.on) {
+    add(1, 'A2', '건식바닥 (ARC)', '', '', '', 0, null, 0);
+    const genA = area(R.floorGenRects);
+    const bathA = area(R.bathFloorRects || []);
+    const F = p.arc.floor;
+    const genLayers = [
+      ['A2-01', '하지보드', F.gen.board],
+      ['A2-02', '단열·완충재', F.gen.insul],
+      ['A2-03', '건식난방 패널', F.gen.heat],
+      ['A2-04', '마감보드', F.gen.top],
+      ['A2-05', '바닥 마감재', F.gen.fin],
+    ];
+    genLayers.forEach(([code, name, tmm]) => {
+      if (genA > 0) add(2, code, name + ' (일반)', `t=${tmm}mm`, '–', 'm²', parseFloat(genA.toFixed(2)), null, 0);
+    });
+    if (bathA > 0) {
+      [['A2-06','방수 하지보드',F.bath.board],['A2-07','도막방수',F.bath.wp],['A2-08','채움·구배층',F.bath.fill],['A2-09','타일 마감',F.bath.tile]]
+        .forEach(([code, name, tmm]) => add(2, code, name + ' (화장실)', `t=${tmm}mm`, '–', 'm²', parseFloat(bathA.toFixed(2)), null, 0));
+    }
+  }
+
+  // ── 습식존 구획벽 ─────────────────────────────
+  if (p.arc.wetWall.on && R.shaftRect) {
+    add(1, 'WW', '샤프트 구획벽', '', '', '', 0, null, 0);
+    const [sx0,sx1,sz0,sz1] = R.shaftRect;
+    const perim = 2*((sx1-sx0)+(sz1-sz0));
+    const wwStudH = (H - 2 * band - 2 * mm(p.wall.runner.t));
+    const wwStudCnt = Math.ceil(perim / sp) * 2;
+    const sUW2 = cUW(p.wall.stud.B, p.wall.stud.D, p.wall.stud.t);
+    add(2,'WW-01','구획벽 C스터드',`C-${p.wall.stud.D}×${p.wall.stud.B}×${p.wall.stud.t}, H=${wwStudH.toFixed(2)}m`,'SGCC','EA',wwStudCnt,sUW2,wwStudH);
+    const rUW2 = cUW(p.wall.runner.B, p.wall.runner.D, p.wall.runner.t);
+    add(2,'WW-02','구획벽 Runner',`U-${p.wall.runner.D}×${p.wall.runner.B}×${p.wall.runner.t}`,'SGCC','m',perim*2,rUW2,1);
+    const boardA = perim * (H - 2 * band) * p.arc.wetWall.ply;
+    add(2,'WW-03',`내화보드 ${p.arc.wetWall.ply}ply`,`t=${p.arc.wetWall.boardT}mm`,'–','m²',parseFloat(boardA.toFixed(2)),null,0);
+  }
+
+  return items;
+}
+
+/* ── BOM 패널 컴포넌트 ── */
+/* ══ 국가 목록 ══ */
+const COUNTRIES = [
+  { code:'KR', label:'🇰🇷 한국', currency:'KRW', symbol:'₩', locale:'ko-KR' },
+  { code:'US', label:'🇺🇸 미국', currency:'USD', symbol:'$', locale:'en-US' },
+  { code:'JP', label:'🇯🇵 일본', currency:'JPY', symbol:'¥', locale:'ja-JP' },
+  { code:'CN', label:'🇨🇳 중국', currency:'CNY', symbol:'¥', locale:'zh-CN' },
+  { code:'DE', label:'🇩🇪 독일', currency:'EUR', symbol:'€', locale:'de-DE' },
+  { code:'AU', label:'🇦🇺 호주', currency:'AUD', symbol:'A$', locale:'en-AU' },
+  { code:'SG', label:'🇸🇬 싱가포르', currency:'SGD', symbol:'S$', locale:'en-SG' },
+  { code:'AE', label:'🇦🇪 UAE', currency:'AED', symbol:'AED', locale:'ar-AE' },
+  { code:'VN', label:'🇻🇳 베트남', currency:'VND', symbol:'₫', locale:'vi-VN' },
+  { code:'IN', label:'🇮🇳 인도', currency:'INR', symbol:'₹', locale:'hi-IN' },
+];
+
+/* ══ GitHub 업로드 모달 ══ */
+function GithubModal({ html, onClose }) {
+  const [token, setToken] = useState('');
+  const [owner, setOwner] = useState('');
+  const [repo, setRepo]   = useState('modular-mbom');
+  const [status, setStatus] = useState(null); // null | 'loading' | {ok, msg, url}
+  const mono = { fontFamily:"ui-monospace,'SF Mono',Consolas,monospace" };
+  const ACCENT = '#ff6a00';
+
+  const upload = async () => {
+    if (!token || !owner || !repo) { setStatus({ok:false,msg:'토큰·사용자명·레포지토리명을 모두 입력하세요.'}); return; }
+    setStatus('loading');
+    try {
+      const filename = 'modular-mbom.html';
+      const apiBase  = `https://api.github.com/repos/${owner}/${repo}`;
+      // 레포 존재 여부 확인 → 없으면 생성
+      const repoRes = await fetch(apiBase, { headers:{ Authorization:`token ${token}`, Accept:'application/vnd.github+json' }});
+      if (repoRes.status === 404) {
+        const cr = await fetch('https://api.github.com/user/repos', {
+          method:'POST',
+          headers:{ Authorization:`token ${token}`, Accept:'application/vnd.github+json', 'Content-Type':'application/json' },
+          body: JSON.stringify({ name:repo, description:'Modular Prototype Design + m-BOM', private:false, auto_init:true }),
+        });
+        if (!cr.ok) { const e=await cr.json(); setStatus({ok:false,msg:`레포 생성 실패: ${e.message}`}); return; }
+        await new Promise(r=>setTimeout(r,1500)); // GitHub 초기화 대기
+      }
+      // 기존 파일 SHA 확인
+      let sha = undefined;
+      const fileRes = await fetch(`${apiBase}/contents/${filename}`, { headers:{ Authorization:`token ${token}`, Accept:'application/vnd.github+json' }});
+      if (fileRes.ok) { const fd=await fileRes.json(); sha=fd.sha; }
+      // 파일 업로드
+      const content = btoa(unescape(encodeURIComponent(html)));
+      const putRes  = await fetch(`${apiBase}/contents/${filename}`, {
+        method:'PUT',
+        headers:{ Authorization:`token ${token}`, Accept:'application/vnd.github+json', 'Content-Type':'application/json' },
+        body: JSON.stringify({ message:`Update modular-mbom ${new Date().toISOString().slice(0,10)}`, content, ...(sha?{sha}:{}) }),
+      });
+      if (!putRes.ok) { const e=await putRes.json(); setStatus({ok:false,msg:`업로드 실패: ${e.message}`}); return; }
+      // GitHub Pages 활성화 시도
+      await fetch(`${apiBase}/pages`, {
+        method:'POST',
+        headers:{ Authorization:`token ${token}`, Accept:'application/vnd.github+json', 'Content-Type':'application/json' },
+        body: JSON.stringify({ source:{ branch:'main', path:'/' } }),
+      });
+      const pageUrl = `https://${owner}.github.io/${repo}/${filename}`;
+      const rawUrl  = `https://raw.githubusercontent.com/${owner}/${repo}/main/${filename}`;
+      setStatus({ ok:true, msg:'업로드 완료!', pageUrl, rawUrl, repoUrl:`https://github.com/${owner}/${repo}` });
+    } catch(e) {
+      setStatus({ok:false,msg:`네트워크 오류: ${e.message}`});
+    }
+  };
+
+  return (
+    <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.7)', display:'flex', alignItems:'center', justifyContent:'center', zIndex:9999 }}>
+      <div style={{ background:'#1d2126', border:'1px solid #3a414c', borderRadius:8, padding:24, width:420, maxWidth:'95vw' }}>
+        <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:16 }}>
+          <span style={{ fontWeight:700, fontSize:15 }}>GitHub에 올리기</span>
+          <button onClick={onClose} style={{ background:'none', border:'none', color:'#8a94a3', cursor:'pointer', fontSize:18 }}>✕</button>
+        </div>
+
+        {[
+          ['GitHub Personal Access Token', token, setToken, 'ghp_xxxx...', 'password'],
+          ['GitHub 사용자명 (owner)', owner, setOwner, 'your-username', 'text'],
+          ['레포지토리명', repo, setRepo, 'modular-mbom', 'text'],
+        ].map(([label, val, setter, ph, type]) => (
+          <div key={label} style={{ marginBottom:12 }}>
+            <div style={{ fontSize:11, color:'#8a94a3', marginBottom:4 }}>{label}</div>
+            <input type={type} value={val} onChange={e=>setter(e.target.value)} placeholder={ph}
+              style={{ width:'100%', boxSizing:'border-box', background:'#14161a', border:'1px solid #3a414c', borderRadius:4, color:'#e8e6e0', padding:'7px 10px', fontSize:12, ...mono }} />
+          </div>
+        ))}
+
+        <div style={{ fontSize:11, color:'#5a626e', marginBottom:14, lineHeight:1.6 }}>
+          토큰 권한: <b style={{color:'#8a94a3'}}>repo</b> 체크 필요 ·{' '}
+          <a href="https://github.com/settings/tokens/new" target="_blank" style={{color:ACCENT}}>토큰 발급하기 →</a>
+          <br/>레포가 없으면 자동 생성 · GitHub Pages도 자동 활성화 시도
+        </div>
+
+        {status === 'loading' && (
+          <div style={{ textAlign:'center', color:'#8a94a3', padding:'12px 0', ...mono, fontSize:12 }}>⏳ 업로드 중...</div>
+        )}
+        {status && status !== 'loading' && !status.ok && (
+          <div style={{ background:'#2a1515', border:'1px solid #5a2020', borderRadius:4, padding:'8px 12px', color:'#e07070', fontSize:12, marginBottom:12 }}>{status.msg}</div>
+        )}
+        {status && status !== 'loading' && status.ok && (
+          <div style={{ background:'#152a15', border:'1px solid #205a20', borderRadius:4, padding:'10px 12px', fontSize:12, marginBottom:12, lineHeight:1.9 }}>
+            <div style={{ color:'#70e070', fontWeight:700, marginBottom:6 }}>✅ {status.msg}</div>
+            {[['📁 레포', status.repoUrl], ['🌐 GitHub Pages', status.pageUrl], ['🔗 Raw URL', status.rawUrl]].map(([lb, url]) => (
+              <div key={lb}><span style={{color:'#8a94a3'}}>{lb}: </span>
+                <a href={url} target="_blank" style={{color:ACCENT, wordBreak:'break-all'}}>{url}</a>
+              </div>
+            ))}
+            <div style={{ color:'#5a626e', fontSize:10, marginTop:6 }}>Pages 반영까지 1~2분 소요될 수 있습니다.</div>
+          </div>
+        )}
+
+        <button onClick={upload} disabled={status==='loading'}
+          style={{ width:'100%', padding:'10px 0', background:ACCENT, border:'none', borderRadius:4, color:'#fff', fontWeight:700, fontSize:13, cursor:'pointer', opacity:status==='loading'?0.6:1 }}>
+          {status==='loading' ? '업로드 중...' : '업로드'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ══ BOM 패널 (Claude API 단가 연동 + GitHub) ══ */
+function BomPanel({ items, htmlRef }) {
+  const ACCENT = '#ff6a00';
+  const mono = { fontFamily:"ui-monospace,'SF Mono',Consolas,monospace" };
+
+  // ── 상태 ──
+  const [country, setCountry]   = useState('KR');
+  const [apiKey,  setApiKey]    = useState('');
+  const [prices,  setPrices]    = useState({});   // { [item.code]: unitPrice }
+  const [priceLoading, setPriceLoading] = useState(false);
+  const [priceMsg, setPriceMsg]         = useState('');
+  const [showGithub, setShowGithub]     = useState(false);
+  const [showApiKey, setShowApiKey]     = useState(false);
+
+  const countryObj = COUNTRIES.find(c=>c.code===country) || COUNTRIES[0];
+
+  // ── 집계 ──
+  const secColors = { S1:'#c9611b', S2:'#7fae9c', S3:'#c9b458', A1:'#9a86c9', A2:'#c25b4e', WW:'#d78fa2' };
+  const secLabel  = { S1:'메인 구조부재', S2:'LGS 벽체', S3:'개구부 프레임', A1:'Room 구획', A2:'건식바닥', WW:'샤프트 구획벽' };
+  const l2 = items.filter(i=>i.lv===2);
+  const totalSteelKg = l2.filter(i=>i.tw&&i.mat!=='–'&&i.mat!=='SGCC').reduce((s,i)=>s+(i.tw||0),0);
+  const totalLgsKg   = l2.filter(i=>i.tw&&i.mat==='SGCC').reduce((s,i)=>s+(i.tw||0),0);
+  const totalCost    = l2.reduce((s,i)=>{ const p=prices[i.code]; return p ? s + p*(i.tw||i.qty||0) : s; }, 0);
+  const hasPrices    = Object.keys(prices).length > 0;
+
+  const fmt = (n) => {
+    if (!n) return '–';
+    return new Intl.NumberFormat(countryObj.locale, { maximumFractionDigits:0 }).format(Math.round(n));
+  };
+
+  // ── Claude API 단가 조회 ──
+  const fetchPrices = async () => {
+    if (!apiKey) { setPriceMsg('API 키를 입력하세요.'); return; }
+    setPriceLoading(true); setPriceMsg('AI가 단가를 조회하는 중...');
+    const bomSummary = l2.filter(i=>i.tw||i.qty).map(i =>
+      `- [${i.code}] ${i.name} | 규격: ${i.spec||'-'} | 재질: ${i.mat} | 단위: ${i.unit} | 수량: ${i.qty}`
+    ).join('\n');
+
+    const prompt = `당신은 건설자재 가격 전문가입니다.
+아래 모듈러 건축 m-BOM 부재 목록에 대해 ${countryObj.label}(${countryObj.currency}) 기준 2025년 현재 시장 단가를 추정해주세요.
+
+## 부재 목록
+${bomSummary}
+
+## 응답 규칙
+- 반드시 JSON만 응답 (마크다운 코드블록, 설명 텍스트 없음)
+- 형식: { "S1-01": 단가숫자, "S1-02": 단가숫자, ... }
+- 단가 기준: 각 부재의 단위(EA=1개, m=1미터, m²=1제곱미터, kg=1킬로그램)당 ${countryObj.currency} 금액
+- 중량(kg) 기준 부재(메인기둥, 테두리보 등)는 kg당 단가로 표기
+- 면적(m²) 부재는 m²당 단가, EA 부재는 개당 단가
+- ${countryObj.label} 현지 건설시장 기준 실거래가 추정
+- 소수점 없이 정수로
+예시(한국): 구조강관 kg당 약 2500~3500원, LGS 스터드 EA당 약 3000~6000원`;
+
+    try {
+      const res = await fetch('https://api.anthropic.com/v1/messages', {
+        method:'POST',
+        headers:{ 'Content-Type':'application/json', 'x-api-key':apiKey, 'anthropic-version':'2023-06-01', 'anthropic-dangerous-direct-browser-access':'true' },
+        body: JSON.stringify({
+          model:'claude-sonnet-4-6', max_tokens:1500,
+          messages:[{ role:'user', content:prompt }]
+        })
+      });
+      if (!res.ok) { const e=await res.json(); throw new Error(e.error?.message || res.status); }
+      const data = await res.json();
+      const raw  = data.content.map(b=>b.text||'').join('');
+      const clean = raw.replace(/```json|```/g,'').trim();
+      const parsed = JSON.parse(clean);
+      setPrices(parsed);
+      setPriceMsg(`✅ ${countryObj.label} 기준 단가 적용 완료 (${Object.keys(parsed).length}개 항목)`);
+    } catch(e) {
+      setPriceMsg(`❌ 오류: ${e.message}`);
+    }
+    setPriceLoading(false);
+  };
+
+  // ── Excel 내보내기 (단가 포함) ──
+  const exportXLSX = () => {
+    if (!window.XLSX) { alert('XLSX 라이브러리 로드 중...'); return; }
+    const wb = window.XLSX.utils.book_new();
+    const aoa = [['레벨','코드','품목명','규격','재질','단위','수량','단중(kg)','총중량(kg)', hasPrices?`단가(${countryObj.currency})`:'단가', hasPrices?`금액(${countryObj.currency})`:'금액']];
+    items.forEach(i => {
+      if (i.lv===1) { aoa.push(['▶ L1', i.code, secLabel[i.code]||i.name, '','','','','','','','']); return; }
+      const up = prices[i.code]||'';
+      const amt = up ? Math.round(up*(i.tw||i.qty||0)) : '';
+      aoa.push(['L2', i.code, i.name, i.spec||'', i.mat, i.unit, i.qty, i.uw??'', i.tw??'', up, amt]);
+    });
+    aoa.push([],[``,``,`총 구조강재`,``,``,``,``,``,Math.round(totalSteelKg)+' kg','','']);
+    aoa.push([``,``,`총 LGS`,``,``,``,``,``,Math.round(totalLgsKg)+' kg','','']);
+    if (hasPrices) aoa.push([``,``,`총 공사비(재료비)`,``,``,``,``,``,``,``,Math.round(totalCost)]);
+    const ws = window.XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [6,8,22,20,7,5,7,9,10,12,14].map(w=>({wch:w}));
+    window.XLSX.utils.book_append_sheet(wb, ws, 'm-BOM');
+    window.XLSX.writeFile(wb, `mBOM_${countryObj.code}_${new Date().toISOString().slice(0,10)}.xlsx`);
+  };
+
+  return (
+    <div style={{ padding:'12px 14px' }}>
+
+      {/* GitHub 모달 */}
+      {showGithub && <GithubModal html={htmlRef()} onClose={()=>setShowGithub(false)} />}
+
+      {/* ── 상단 액션 바 ── */}
+      <div style={{ display:'flex', gap:6, marginBottom:12, flexWrap:'wrap' }}>
+        <button onClick={()=>setShowGithub(true)}
+          style={{ flex:'0 0 auto', padding:'7px 12px', background:'#24292e', border:'1px solid #444c56', borderRadius:4, color:'#e8e6e0', cursor:'pointer', fontSize:12, display:'flex', alignItems:'center', gap:6, ...mono }}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"/></svg>
+          GitHub 업로드
+        </button>
+        <button onClick={exportXLSX}
+          style={{ flex:'0 0 auto', padding:'7px 12px', background:'transparent', border:`1px solid ${ACCENT}`, borderRadius:4, color:ACCENT, cursor:'pointer', fontSize:12, ...mono }}>
+          ↓ Excel
+        </button>
+      </div>
+
+      {/* ── 요약 카드 ── */}
+      <div style={{ display:'grid', gridTemplateColumns:'repeat(3,1fr)', gap:7, marginBottom:12 }}>
+        {[
+          { label:'구조강재', val:Math.round(totalSteelKg).toLocaleString(), unit:'kg', color:'#5c7d99' },
+          { label:'LGS', val:Math.round(totalLgsKg).toLocaleString(), unit:'kg', color:'#7fae9c' },
+          { label:'부재 종류', val:l2.length, unit:'종', color:'#c9b458' },
+        ].map(({label,val,unit,color})=>(
+          <div key={label} style={{ background:'#1d2126', border:`1px solid ${color}33`, borderRadius:4, padding:'8px 10px', textAlign:'center' }}>
+            <div style={{ fontSize:10, color:'#8a94a3', marginBottom:2 }}>{label}</div>
+            <div style={{ ...mono, fontSize:16, fontWeight:700, color }}>{val}</div>
+            <div style={{ fontSize:10, color:'#5a626e' }}>{unit}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* ── 총 공사비 (단가 있을 때) ── */}
+      {hasPrices && (
+        <div style={{ background:'#1a2510', border:'1px solid #3a5520', borderRadius:6, padding:'10px 14px', marginBottom:12, display:'flex', justifyContent:'space-between', alignItems:'center' }}>
+          <div>
+            <div style={{ fontSize:11, color:'#6a9a4a' }}>총 재료비 추정 ({countryObj.label})</div>
+            <div style={{ ...mono, fontSize:22, fontWeight:700, color:'#90d060', marginTop:2 }}>
+              {countryObj.symbol} {fmt(totalCost)}
+            </div>
+          </div>
+          <div style={{ fontSize:10, color:'#4a7a30', textAlign:'right', lineHeight:1.6 }}>
+            AI 추정가 기준<br/>시공비·VAT 별도<br/>±20~30% 오차 가능
+          </div>
+        </div>
+      )}
+
+      {/* ── Claude API 단가 조회 패널 ── */}
+      <div style={{ background:'#1d2126', border:'1px solid #3a414c', borderRadius:6, padding:'12px 14px', marginBottom:12 }}>
+        <div style={{ fontSize:12, fontWeight:700, color:'#e8e6e0', marginBottom:10, display:'flex', alignItems:'center', gap:6 }}>
+          <span style={{ fontSize:16 }}>🤖</span> AI 단가 자동 조회
+        </div>
+
+        {/* 국가 선택 */}
+        <div style={{ marginBottom:8 }}>
+          <div style={{ fontSize:11, color:'#8a94a3', marginBottom:4 }}>국가 / 통화 선택</div>
+          <div style={{ display:'flex', flexWrap:'wrap', gap:5 }}>
+            {COUNTRIES.map(c=>(
+              <button key={c.code} onClick={()=>{ setCountry(c.code); setPrices({}); setPriceMsg(''); }}
+                style={{ padding:'4px 9px', borderRadius:4, cursor:'pointer', fontSize:11, ...mono,
+                  border:`1px solid ${country===c.code?ACCENT:'#3a414c'}`,
+                  background:country===c.code?`${ACCENT}22`:'transparent',
+                  color:country===c.code?ACCENT:'#8a94a3' }}>
+                {c.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* API 키 입력 */}
+        <div style={{ marginBottom:8 }}>
+          <div style={{ fontSize:11, color:'#8a94a3', marginBottom:4, display:'flex', justifyContent:'space-between' }}>
+            <span>Anthropic API Key</span>
+            <button onClick={()=>setShowApiKey(p=>!p)} style={{ background:'none', border:'none', color:'#5a626e', cursor:'pointer', fontSize:10 }}>
+              {showApiKey?'숨기기':'표시'}
+            </button>
+          </div>
+          <input
+            type={showApiKey?'text':'password'}
+            value={apiKey} onChange={e=>setApiKey(e.target.value)}
+            placeholder="sk-ant-api03-..."
+            style={{ width:'100%', boxSizing:'border-box', background:'#14161a', border:'1px solid #3a414c', borderRadius:4, color:'#e8e6e0', padding:'7px 10px', fontSize:12, ...mono }}
+          />
+          <div style={{ fontSize:10, color:'#5a626e', marginTop:3 }}>
+            키는 브라우저 메모리에만 유지 · 전송되지 않음 ·{' '}
+            <a href="https://console.anthropic.com" target="_blank" style={{color:'#5a7aaa'}}>키 발급 →</a>
+          </div>
+        </div>
+
+        <button onClick={fetchPrices} disabled={priceLoading}
+          style={{ width:'100%', padding:'9px 0', background:priceLoading?'#2a2e35':ACCENT, border:'none', borderRadius:4,
+            color:'#fff', fontWeight:700, fontSize:12, cursor:priceLoading?'not-allowed':'pointer', ...mono }}>
+          {priceLoading ? '🔍 AI 조회 중...' : `🔍 ${countryObj.label} 시장가 조회`}
+        </button>
+
+        {priceMsg && (
+          <div style={{ marginTop:8, fontSize:11, color: priceMsg.startsWith('✅')?'#70c060':priceMsg.startsWith('❌')?'#e07070':'#8a94a3',
+            background: priceMsg.startsWith('✅')?'#152a15':priceMsg.startsWith('❌')?'#2a1515':'transparent',
+            border: priceMsg.startsWith('✅')||priceMsg.startsWith('❌')?`1px solid ${priceMsg.startsWith('✅')?'#205a20':'#5a2020'}`:'none',
+            borderRadius:4, padding: (priceMsg.startsWith('✅')||priceMsg.startsWith('❌'))?'6px 10px':0, lineHeight:1.6 }}>
+            {priceMsg}
+          </div>
+        )}
+      </div>
+
+      {/* ── BOM 테이블 ── */}
+      <div style={{ overflowX:'auto', maxHeight:380, overflowY:'auto', borderRadius:4, border:'1px solid #2a2e35' }}>
+        <table style={{ width:'100%', borderCollapse:'collapse', fontSize:11, ...mono }}>
+          <thead>
+            <tr style={{ background:'#1d2126', position:'sticky', top:0, zIndex:1 }}>
+              {['코드','품목명','재질','단위','수량','총중량',
+                hasPrices?`단가(${countryObj.symbol})`:null,
+                hasPrices?`금액(${countryObj.symbol})`:null,
+              ].filter(Boolean).map(h=>(
+                <th key={h} style={{ padding:'6px 7px', borderBottom:'1px solid #3a414c', color:'#8a94a3', fontWeight:500, whiteSpace:'nowrap',
+                  textAlign:['수량','총중량','단가('+countryObj.symbol+')','금액('+countryObj.symbol+')'].includes(h)?'right':'left' }}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((item,idx)=>{
+              if (item.lv===1) {
+                const col = secColors[item.code]||ACCENT;
+                return (
+                  <tr key={idx} style={{ background:'#181b20', borderTop:'1px solid #2a2e35' }}>
+                    <td colSpan={hasPrices?8:6} style={{ padding:'5px 7px', color:col, fontWeight:700, fontSize:11 }}>
+                      ▶ {secLabel[item.code]||item.name}
+                    </td>
+                  </tr>
+                );
+              }
+              const up = prices[item.code];
+              const base = item.tw || item.qty || 0;
+              const amt  = up ? Math.round(up * base) : null;
+              return (
+                <tr key={idx} style={{ borderBottom:'1px solid #22262c' }}
+                  onMouseEnter={e=>e.currentTarget.style.background='#1d2126'}
+                  onMouseLeave={e=>e.currentTarget.style.background='transparent'}>
+                  <td style={{ padding:'5px 7px', color:'#5a626e', whiteSpace:'nowrap' }}>{item.code}</td>
+                  <td style={{ padding:'5px 7px', color:'#c6cdd6', maxWidth:110, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }} title={item.name}>{item.name}</td>
+                  <td style={{ padding:'5px 7px', color:'#8a94a3' }}>{item.mat}</td>
+                  <td style={{ padding:'5px 7px', color:'#8a94a3' }}>{item.unit}</td>
+                  <td style={{ padding:'5px 7px', color:'#e8e6e0', textAlign:'right' }}>{item.qty}</td>
+                  <td style={{ padding:'5px 7px', color: item.tw?'#e8e6e0':'#5a626e', textAlign:'right' }}>{item.tw!=null?item.tw.toFixed(1):'–'}</td>
+                  {hasPrices && <td style={{ padding:'5px 7px', color: up?'#c9b458':'#3a414c', textAlign:'right' }}>{up?fmt(up):'–'}</td>}
+                  {hasPrices && <td style={{ padding:'5px 7px', color: amt?'#90d060':'#3a414c', textAlign:'right', fontWeight:amt?500:400 }}>{amt?fmt(amt):'–'}</td>}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <div style={{ fontSize:10, color:'#4a5060', marginTop:6, lineHeight:1.6 }}>
+        * 단중: 강재밀도 7,850 kg/m³ 이론중량 · 단가는 AI 추정값(±30%) · 시공비·VAT 별도
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   메인 컴포넌트 Wrapper — BOM 탭 추가
+   ══════════════════════════════════════════════ */
+function AppWithBOM() {
+  return <ModularPrototypeDesignWithBOM />;
+}
+
+function ModularPrototypeDesignWithBOM() {
+  const [p, setP] = useState(STANDARD);
+  const [activeTab, setActiveTab] = useState('design'); // 'design' | 'bom'
+  const [open, setOpen] = useState({ outline:false, view:false, str1:false, str2:false, arc1:false, arc2:false });
+  const [selName, setSelName] = useState(null);
+  const [narrow, setNarrow] = useState(typeof window !== 'undefined' && window.innerWidth < 760);
+  useEffect(() => {
+    const f = () => setNarrow(window.innerWidth < 760);
+    window.addEventListener('resize', f);
+    return () => window.removeEventListener('resize', f);
+  }, []);
+  const mountRef = useRef(null);
+  const threeRef = useRef(null);
+  const selCb = useRef(null);
+  selCb.current = setSelName;
+
+  const derived = useMemo(() => {
+    const { L } = p;
+    const cx = (p.col.rot ? p.col.D : p.col.B) / 1000;
+    const cz = (p.col.rot ? p.col.B : p.col.D) / 1000;
+    const mX = (p.midCol.rot ? p.midCol.sec.D : p.midCol.sec.B) / 1000;
+    const mZ = (p.midCol.rot ? p.midCol.sec.B : p.midCol.sec.D) / 1000;
+    const eSB = p.edgeS.B / 1000;
+    const bB = p.midCol.beam.B / 1000;
+    const xm = Math.min(Math.max(p.midCol.x, cx + 0.3), L - cx - 0.3);
+    const zones = p.midCol.on
+      ? [[eSB, xm - bB / 2], [xm + bB / 2, L - eSB]]
+      : [[eSB, L - eSB]];
+    return { cx, cz, mX, mZ, eSB, bB, xm, zones };
+  }, [p]);
+
+  const floorJs = useMemo(() => zoneJoists(p.floorJoist, derived.zones), [p.floorJoist, derived.zones]);
+  const ceilJs  = useMemo(() => zoneJoists(p.ceilJoist,  derived.zones), [p.ceilJoist,  derived.zones]);
+  const arcRects = useMemo(() => {
+    const { W, L, H } = p;
+    const eLD = p.edgeL.D / 1000, eSD = p.edgeS.D / 1000;
+    const band = Math.max(eLD, eSD);
+    const y0 = band, y1 = H - band;
+    const inset = p.wall.on ? p.wall.stud.D / 1000 : 0.05;
+    const A = p.arc;
+    const x0i = inset, x1i = L - inset, z0i = inset, z1i = W - inset;
+    const eps = 0.03;
+    const subRect = (r, c) => {
+      const [rx0,rx1,rz0,rz1]=r, ix0=Math.max(rx0,c[0]),ix1=Math.min(rx1,c[1]),iz0=Math.max(rz0,c[2]),iz1=Math.min(rz1,c[3]);
+      if(ix1-ix0<=0||iz1-iz0<=0)return[r];
+      const out=[];
+      if(ix0-rx0>eps)out.push([rx0,ix0,rz0,rz1]);
+      if(rx1-ix1>eps)out.push([ix1,rx1,rz0,rz1]);
+      if(iz0-rz0>eps)out.push([ix0,ix1,rz0,iz0]);
+      if(rz1-iz1>eps)out.push([ix0,ix1,iz1,rz1]);
+      return out;
+    };
+    const subAll = (rects,cuts) => cuts.reduce((acc,c)=>acc.flatMap(r=>subRect(r,c)),rects).filter(r=>r[1]-r[0]>eps&&r[3]-r[2]>eps);
+    const sw=A.shaft.on?Math.min(A.shaft.w,z1i-z0i-0.5):0;
+    const sd=A.shaft.on?A.shaft.d:0;
+    const zS=z0i+sw;
+    const shaftRect=A.shaft.on?[x1i-sd,x1i,z0i,zS]:null;
+    let bathBoxes=[],bdp=0;
+    if(A.bath.on){
+      bdp=A.bath.d;
+      const bw=Math.min(A.bath.w,z1i-z0i-0.2);
+      let b0;
+      if(A.bath.anchor==='right')b0=z1i-bw;
+      else if(A.bath.anchor==='left')b0=z0i;
+      else b0=Math.min(Math.max(A.bath.z+z0i,z0i),z1i-bw);
+      const raw=[x1i-bdp,x1i,b0,b0+bw];
+      bathBoxes=shaftRect?subAll([raw],[shaftRect]):[raw];
+    }
+    const ed=Math.max(sd,A.bath.on?bdp:0,0.3);
+    const xe=x1i-ed;
+    const bd=A.bed.on?Math.min(A.bed.d,xe-x0i-0.4):0;
+    const xb=x0i+bd;
+    const bedRect=A.bed.on?[x0i,xb,z0i,z1i]:null;
+    let kitchenBoxes=[];
+    if(A.kitchen.on){
+      const kw=Math.min(A.kitchen.w,z1i-z0i-0.4);
+      const kx1=Math.min(xb+A.kitchen.len,x1i);
+      const raw=A.kitchen.side==='left'?[xb,kx1,z0i,z0i+kw]:[xb,kx1,z1i-kw,z1i];
+      const cuts=[];if(shaftRect)cuts.push(shaftRect);bathBoxes.forEach(b=>cuts.push(b));
+      kitchenBoxes=subAll([raw],cuts);
+    }
+    let restBoxes=[];
+    if(A.rest.on){
+      const cuts=[];if(shaftRect)cuts.push(shaftRect);bathBoxes.forEach(b=>cuts.push(b));kitchenBoxes.forEach(k=>cuts.push(k));
+      restBoxes=subAll([[xb,x1i,z0i,z1i]],cuts);
+    }
+    const WWp=A.wetWall;
+    const wm=WWp.on&&shaftRect?(p.wall.stud.D/1000)/2+WWp.ply*(WWp.boardT/1000):0;
+    const shaftCut=shaftRect?[shaftRect[0]-wm,shaftRect[1],shaftRect[2],shaftRect[3]+wm]:null;
+    const floorCuts=[];if(shaftCut)floorCuts.push(shaftCut);bathBoxes.forEach(b=>floorCuts.push(b));
+    const floorGenRects=subAll([[x0i,x1i,z0i,z1i]],floorCuts);
+    const bathFloorRects=shaftCut?subAll(bathBoxes,[shaftCut]):bathBoxes;
+    const area=(bx)=>bx.reduce((s,[a,b2,c,d])=>s+(b2-a)*(d-c),0);
+    const dims=(r)=>r?`${(r[1]-r[0]).toFixed(2)}×${(r[3]-r[2]).toFixed(2)}m`:'';
+    return{y0,y1,shaftRect,bathBoxes,bathFloorRects,bedRect,kitchenBoxes,restBoxes,floorGenRects,area,dims};
+  }, [p]);
+
+  const bomItems = useMemo(() => calcBOM(p, floorJs.length, ceilJs.length, arcRects), [p, floorJs.length, ceilJs.length, arcRects]);
+
+  // Three.js 초기화 — 원본 코드 그대로
+  useEffect(() => {
+    const mount = mountRef.current;
+    if (!mount) return;
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#1a1e24');
+    const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 300);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    mount.appendChild(renderer.domElement);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+    const sun = new THREE.DirectionalLight(0xffffff, 0.8); sun.position.set(15, 25, 12); scene.add(sun);
+    const fill2 = new THREE.DirectionalLight(0x8fb0d0, 0.3); fill2.position.set(-12, 8, -15); scene.add(fill2);
+    const frameGroup = new THREE.Group(); scene.add(frameGroup);
+    const groundGroup = new THREE.Group(); scene.add(groundGroup);
+    const orbit = { theta: Math.PI / 3.6, phi: Math.PI / 3, thetaGoal: Math.PI / 3.6, phiGoal: Math.PI / 3, radius: 14, target: new THREE.Vector3(), goal: new THREE.Vector3() };
+    const drag = { active: false, x: 0, y: 0, pan: false, moved: 0 };
+    const pointers = new Map();
+    const pinch = { active: false, dist: 0, radius: 0, x: 0, y: 0 };
+    const raycaster = new THREE.Raycaster();
+    const el = renderer.domElement;
+    el.style.cursor = 'grab'; el.style.touchAction = 'none';
+    const clearSel = () => { const t3=threeRef.current; if(t3&&t3.selected){t3.selected.traverse(o=>{if(o.isMesh&&o.material.emissive)o.material.emissive.setHex(0x000000);}); t3.selected=null;} selCb.current&&selCb.current(null); };
+    const doSelect = (e) => { const t3=threeRef.current; if(!t3)return; const rect=el.getBoundingClientRect(); const ndc=new THREE.Vector2(((e.clientX-rect.left)/rect.width)*2-1,-((e.clientY-rect.top)/rect.height)*2+1); raycaster.setFromCamera(ndc,camera); const hits=raycaster.intersectObjects(frameGroup.children,true).filter(h=>h.object.isMesh); let member=null; if(hits.length){let o=hits[0].object; while(o&&!o.userData.member)o=o.parent; member=o&&o.userData.member?o:null;} clearSel(); if(member){const t3b=threeRef.current; t3b.selected=member; member.traverse(o=>{if(o.isMesh&&o.material.emissive)o.material.emissive.setHex(0x8a4400);}); const c=new THREE.Box3().setFromObject(member).getCenter(new THREE.Vector3()); orbit.goal.copy(c); selCb.current&&selCb.current(member.userData.member);} };
+    const doPan = (dx,dy) => { const s=orbit.radius*0.0007; const rx=Math.sin(orbit.theta),rz=-Math.cos(orbit.theta); orbit.goal.x-=dx*s*rx; orbit.goal.z-=dx*s*rz; orbit.goal.y+=dy*s; };
+    const onDown=(e)=>{el.setPointerCapture(e.pointerId);pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});if(pointers.size===1){drag.active=true;drag.pan=e.shiftKey;drag.moved=0;drag.x=e.clientX;drag.y=e.clientY;el.style.cursor=drag.pan?'move':'grabbing';}else if(pointers.size===2){drag.active=false;const[p1,p2]=[...pointers.values()];pinch.active=true;pinch.dist=Math.hypot(p2.x-p1.x,p2.y-p1.y);pinch.radius=orbit.radius;pinch.x=(p1.x+p2.x)/2;pinch.y=(p1.y+p2.y)/2;}};
+    const onMove=(e)=>{if(!pointers.has(e.pointerId))return;pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});if(pinch.active&&pointers.size>=2){const[p1,p2]=[...pointers.values()];const dist=Math.hypot(p2.x-p1.x,p2.y-p1.y);if(dist>10&&pinch.dist>10){orbit.radius=Math.min(80,Math.max(2,pinch.radius*(pinch.dist/dist)));}const mx=(p1.x+p2.x)/2,my=(p1.y+p2.y)/2;doPan(mx-pinch.x,my-pinch.y);pinch.x=mx;pinch.y=my;return;}if(!drag.active)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.moved+=Math.abs(dx)+Math.abs(dy);if(drag.pan||e.shiftKey){doPan(dx,dy);}else{orbit.thetaGoal+=dx*0.006;orbit.phiGoal=Math.min(Math.PI-0.12,Math.max(0.12,orbit.phiGoal-dy*0.006));}drag.x=e.clientX;drag.y=e.clientY;};
+    const onUp=(e)=>{pointers.delete(e.pointerId);try{el.releasePointerCapture(e.pointerId);}catch(_){}if(pointers.size<2)pinch.active=false;if(pointers.size===1){const r=[...pointers.values()][0];drag.active=true;drag.pan=false;drag.moved=99;drag.x=r.x;drag.y=r.y;}else if(pointers.size===0){if(drag.active&&drag.moved<6&&!drag.pan)doSelect(e);drag.active=false;drag.pan=false;el.style.cursor='grab';}};
+    const onWheel=(e)=>{e.preventDefault();orbit.radius=Math.min(80,Math.max(2,orbit.radius*(1+e.deltaY*0.001)));};
+    el.addEventListener('pointerdown',onDown); el.addEventListener('pointermove',onMove); el.addEventListener('pointerup',onUp); el.addEventListener('pointercancel',onUp); el.addEventListener('wheel',onWheel,{passive:false});
+    const resize=()=>{const w=mount.clientWidth,h=mount.clientHeight;renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();};
+    const ro=new ResizeObserver(resize); ro.observe(mount); resize();
+    let raf;
+    const animate=()=>{raf=requestAnimationFrame(animate);orbit.theta+=(orbit.thetaGoal-orbit.theta)*0.2;orbit.phi+=(orbit.phiGoal-orbit.phi)*0.2;orbit.target.lerp(orbit.goal,0.12);const{theta,phi,radius,target}=orbit;camera.position.set(target.x+radius*Math.sin(phi)*Math.cos(theta),target.y+radius*Math.cos(phi),target.z+radius*Math.sin(phi)*Math.sin(theta));camera.lookAt(target);renderer.render(scene,camera);};
+    animate();
+    threeRef.current={scene,camera,renderer,frameGroup,groundGroup,orbit,targetInit:false,selected:null};
+    return()=>{cancelAnimationFrame(raf);ro.disconnect();el.removeEventListener('pointerdown',onDown);el.removeEventListener('pointermove',onMove);el.removeEventListener('pointerup',onUp);el.removeEventListener('pointercancel',onUp);el.removeEventListener('wheel',onWheel);renderer.dispose();mount.removeChild(el);};
+  }, []);
+
+  // 모델 재생성 — 원본 buildModule 로직 그대로 (p, derived, floorJs, ceilJs, arcRects 의존)
+  useEffect(() => {
+    const t3=threeRef.current; if(!t3)return;
+    const{frameGroup,groundGroup,orbit}=t3;
+    t3.selected=null; selCb.current&&selCb.current(null);
+    [frameGroup,groundGroup].forEach(g=>{while(g.children.length){const c=g.children[0];g.remove(c);c.traverse&&c.traverse(o=>{o.geometry&&o.geometry.dispose();o.material&&o.material.dispose();}); }});
+    const mm=v=>v/1000;
+    const ghost=p.ghost;
+    const edgeMat=new THREE.LineBasicMaterial({color:'#12151a',transparent:ghost,opacity:ghost?0.15:1});
+    const strMat=color=>new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide,transparent:ghost,opacity:ghost?0.12:1,depthWrite:!ghost});
+    const memberG=name=>{const g=new THREE.Group();g.userData.member=name;frameGroup.add(g);return g;};
+    const addBox=(parent,sx,sy,sz,x,y,z,color)=>{if(sx<=0||sy<=0||sz<=0)return;const geo=new THREE.BoxGeometry(sx,sy,sz);const mesh=new THREE.Mesh(geo,strMat(color));mesh.position.set(x,y,z);parent.add(mesh);const eg=new THREE.LineSegments(new THREE.EdgesGeometry(geo),edgeMat);eg.position.set(x,y,z);parent.add(eg);};
+    const roundedPath=(P,w,h,r)=>{const x=-w/2,y=-h/2;P.moveTo(x+r,y);P.lineTo(x+w-r,y);P.quadraticCurveTo(x+w,y,x+w,y+r);P.lineTo(x+w,y+h-r);P.quadraticCurveTo(x+w,y+h,x+w-r,y+h);P.lineTo(x+r,y+h);P.quadraticCurveTo(x,y+h,x,y+h-r);P.lineTo(x,y+r);P.quadraticCurveTo(x,y,x+r,y);return P;};
+    const rhsGeo=(w,h,t,len)=>{const r=Math.min(p.rFactor*t,w/4,h/4);const shape=roundedPath(new THREE.Shape(),w,h,r);shape.holes.push(roundedPath(new THREE.Path(),w-2*t,h-2*t,Math.max(r-t,0.001)));const g=new THREE.ExtrudeGeometry(shape,{depth:len,bevelEnabled:false,curveSegments:4});g.translate(0,0,-len/2);return g;};
+    const addTube=(parent,axis,len,x,y,z,exSec,eySec,t,color)=>{let geo=rhsGeo(exSec,eySec,t,len);if(axis==='y')geo.rotateX(-Math.PI/2);else if(axis==='x')geo.rotateY(Math.PI/2);const mesh=new THREE.Mesh(geo,strMat(color));mesh.position.set(x,y,z);parent.add(mesh);const eg=new THREE.LineSegments(new THREE.EdgesGeometry(geo,30),edgeMat);eg.position.set(x,y,z);parent.add(eg);};
+    const tubeY=(g,len,x,y,z,ex,ez,t,c)=>addTube(g,'y',len,x,y,z,ex,ez,t,c);
+    const tubeX=(g,len,x,y,z,ez,ey,t,c)=>addTube(g,'x',len,x,y,z,ez,ey,t,c);
+    const tubeZ=(g,len,x,y,z,ex,ey,t,c)=>addTube(g,'z',len,x,y,z,ex,ey,t,c);
+    const chZ=(parent,sec,span,x,y,z,flip,color)=>{const B=mm(sec.B),D=mm(sec.D),t=mm(sec.t);const w=flip?(B-t)/2:-(B-t)/2;addBox(parent,t,D,span,x+w,y,z,color);addBox(parent,B,t,span,x,y+(D-t)/2,z,color);addBox(parent,B,t,span,x,y-(D-t)/2,z,color);};
+    const studMesh=(parent,sec,h,x,y,z,wallAxis,color)=>{const B=mm(sec.B),D=mm(sec.D),t=mm(sec.t);if(wallAxis==='x'){addBox(parent,t,h,D,x-(B-t)/2,y,z,color);addBox(parent,B,h,t,x,y,z+(D-t)/2,color);addBox(parent,B,h,t,x,y,z-(D-t)/2,color);}else{addBox(parent,D,h,t,x,y,z-(B-t)/2,color);addBox(parent,t,h,B,x+(D-t)/2,y,z,color);addBox(parent,t,h,B,x-(D-t)/2,y,z,color);}};
+    const runnerU=(parent,sec,span,x,y,z,wallAxis,dir,color)=>{const B=mm(sec.B),D=mm(sec.D),t=mm(sec.t);if(wallAxis==='x'){const sgn=dir==='up'?1:-1;addBox(parent,span,t,D,x,y-sgn*(B-t)/2,z,color);addBox(parent,span,B,t,x,y,z-(D-t)/2,color);addBox(parent,span,B,t,x,y,z+(D-t)/2,color);}else{const sgn=dir==='up'?1:-1;addBox(parent,D,t,span,x,y-sgn*(B-t)/2,z,color);addBox(parent,t,B,span,x-(D-t)/2,y,z,color);addBox(parent,t,B,span,x+(D-t)/2,y,z,color);}};
+    const bridgeCh=(parent,sec,span,x,y,z,wallAxis,color)=>{const B=mm(sec.B),D=mm(sec.D),t=mm(sec.t);if(wallAxis==='x'){addBox(parent,span,D,t,x,y,z,color);addBox(parent,span,t,B,x,y+(D-t)/2,z+(B-t)/2,color);addBox(parent,span,t,B,x,y-(D-t)/2,z+(B-t)/2,color);}else{addBox(parent,t,D,span,x,y,z,color);addBox(parent,B,t,span,x+(B-t)/2,y+(D-t)/2,z,color);addBox(parent,B,t,span,x+(B-t)/2,y-(D-t)/2,z,color);}};
+    const{W,L,H}=p;
+    const{cx,cz,mX,mZ,eSB,bB,xm}=derived;
+    const cT=mm(p.col.t);
+    const eLB=mm(p.edgeL.B),eLD=mm(p.edgeL.D),eLT=mm(p.edgeL.t);
+    const eSD=mm(p.edgeS.D),eST=mm(p.edgeS.t);
+    const band=Math.max(eLD,eSD);
+    const y0=band,y1=H-band;
+    const fB=mm(p.openSec.B),fD=mm(p.openSec.D),fT=mm(p.openSec.t);
+    const hj=y1-y0;
+    const pw=p.passage.width;
+    const px=Math.min(Math.max(p.passage.x,cx+pw/2+0.1),L-cx-pw/2-0.1);
+    const buildModule=(zOff,isBase,M2,openLow,openHigh)=>{
+      const Z=z=>z+zOff;
+      const openings={A:null,B:null};
+      if(p.showSTR){
+        [[cx/2,cz/2,'①'],[L-cx/2,cz/2,'②'],[cx/2,W-cz/2,'③'],[L-cx/2,W-cz/2,'④']].forEach(([x,z,n])=>tubeY(memberG(`${M2} 메인기둥 ${n} □-${p.col.B}×${p.col.D}×${p.col.t}`),H,x,H/2,Z(z),cx,cz,cT,'#c9611b'));
+        [[eLD/2,'하부'],[H-eLD/2,'상부']].forEach(([y,lv])=>{[eLB/2,W-eLB/2].forEach(z=>tubeX(memberG(`${M2} 테두리보(장변·${lv})`),L-2*cx,L/2,y,Z(z),eLB,eLD,eLT,'#5c7d99'));});
+        [[eSD/2,'하부'],[H-eSD/2,'상부']].forEach(([y,lv])=>{[eSB/2,L-eSB/2].forEach(x=>tubeZ(memberG(`${M2} 테두리보(단변·${lv})`),W-2*cz,x,y,Z(W/2),eSB,eSD,eST,'#5c7d99'));});
+        if(p.midCol.on){const mT=mm(p.midCol.sec.t);const bD=mm(p.midCol.beam.D),bT=mm(p.midCol.beam.t);const span=W-2*eLB;tubeZ(memberG(`${M2} 중간보(하부)`),span,xm,eLD-bD/2,Z(W/2),bB,bD,bT,'#e08a3c');tubeZ(memberG(`${M2} 중간보(상부)`),span,xm,H-eLD+bD/2,Z(W/2),bB,bD,bT,'#e08a3c');const mh=H-2*eLD;[mZ/2,W-mZ/2].forEach((z,i)=>tubeY(memberG(`${M2} 중간기둥 ${i+1}`),mh,xm,eLD+mh/2,Z(z),mX,mZ,mT,'#e08a3c'));}
+        const jspan=W-2*eLB;
+        floorJs.forEach(({x,flip},i)=>chZ(memberG(`${M2} 바닥 Joist #${i+1}`),p.floorJoist.sec,jspan,x,eLD-mm(p.floorJoist.sec.D)/2,Z(W/2),flip,'#8b95a3'));
+        ceilJs.forEach(({x,flip},i)=>chZ(memberG(`${M2} 천장 Joist #${i+1}`),p.ceilJoist.sec,jspan,x,H-mm(p.ceilJoist.sec.D)/2,Z(W/2),flip,'#6d7683'));
+        const buildOpening=(side,label,width,zc0,sill,head,hasSill)=>{const zc=Math.min(Math.max(zc0,cz+width/2+0.05),W-cz-width/2-0.05);const z0=zc-width/2,z1o=zc+width/2;const xLine=side==='A'?fD/2:L-fD/2;const headEff=Math.min(Math.max(head,sill+0.3),hj-0.05);const g=memberG(`${M2} ${label} 프레임`);[z0+fB/2,z1o-fB/2].forEach(z=>tubeY(g,hj,xLine,y0+hj/2,Z(z),fD,fB,fT,'#c9b458'));tubeZ(g,width-2*fB,xLine,y0+headEff-fB/2,Z(zc),fD,fB,fT,'#c9b458');if(hasSill)tubeZ(g,width-2*fB,xLine,y0+sill+fB/2,Z(zc),fD,fB,fT,'#c9b458');openings[side]=[z0,z1o];};
+        if(p.win.on)buildOpening('A','창문',p.win.width,W/2,p.win.sill,p.win.head,true);
+        if(isBase&&p.door.on)buildOpening('B','현관문',p.door.width,p.door.center,0,p.door.head,false);
+        const passageCut=[px-pw/2,px+pw/2];
+        const buildPassage=(zLine,tag)=>{const g=memberG(`${M2} 통로 프레임 (${tag})`);[px-pw/2+fB/2,px+pw/2-fB/2].forEach(x=>tubeY(g,hj,x,y0+hj/2,zLine,fB,fD,fT,'#c9b458'));tubeX(g,pw-2*fB,px,y0+Math.min(p.passage.head,hj-0.05)-fB/2,zLine,fD,fB,fT,'#c9b458');};
+        if(openLow)buildPassage(Z(fD/2),'결합면 z0');
+        if(openHigh)buildPassage(Z(W-fD/2),'결합면 z1');
+        if(p.wall.on){
+          const sB=mm(p.wall.stud.B),sD=mm(p.wall.stud.D),rn=p.wall.runner,rB=mm(rn.B);
+          const studH2=y1-y0-2*mm(rn.t),yStud=y0+mm(rn.t)+studH2/2,yMid=y0+(y1-y0)*p.wall.bridge.ratio;
+          const runnerCol='#4f7d6d',studCol='#7fae9c',brCol='#3f6b5c';let sn=0;
+          const fillSeg=(a,b,place)=>{if(b-a<sB*1.1)return;place(a+sB/2);if(b-a>sB*2.2)place(b-sB/2);const sp2=mm(p.wall.spacing);for(let u=a+sp2;u<b-sB*1.5;u+=sp2)if(u>a+sB*1.5)place(u);};
+          [[sD/2,openLow],[W-sD/2,openHigh]].forEach(([z,hasPassage])=>{const cuts=[];if(p.midCol.on)cuts.push([xm-mX/2,xm+mX/2]);if(hasPassage)cuts.push(passageCut);subtractIntervals(cx,L-cx,cuts).forEach(([a,b])=>{if(b-a<=0.02)return;const gr=memberG(`${M2} Runner(장변)`);runnerU(gr,rn,b-a,(a+b)/2,y0+rB/2,Z(z),'x','up',runnerCol);runnerU(gr,rn,b-a,(a+b)/2,y1-rB/2,Z(z),'x','down',runnerCol);if(p.wall.bridge.on)bridgeCh(memberG(`${M2} 보강채널(장변)`),p.wall.bridge.sec,b-a,(a+b)/2,yMid,Z(z),'x',brCol);fillSeg(a,b,u=>studMesh(memberG(`${M2} C스터드 #${++sn}`),p.wall.stud,studH2,u,yStud,Z(z),'x',studCol));});});
+          [['A',sD/2],['B',L-sD/2]].forEach(([side,x])=>{const op=openings[side];const segs=op?[[cz,op[0]],[op[1],W-cz]]:[[cz,W-cz]];segs.forEach(([a,b])=>{if(b-a<=0.02)return;const gr=memberG(`${M2} Runner(단변)`);runnerU(gr,rn,b-a,x,y0+rB/2,Z((a+b)/2),'z','up',runnerCol);runnerU(gr,rn,b-a,x,y1-rB/2,Z((a+b)/2),'z','down',runnerCol);if(p.wall.bridge.on)bridgeCh(memberG(`${M2} 보강채널(단변)`),p.wall.bridge.sec,b-a,x,yMid,Z((a+b)/2),'z',brCol);fillSeg(a,b,u=>studMesh(memberG(`${M2} C스터드 #${++sn}`),p.wall.stud,studH2,x,yStud,Z(u),'z',studCol));});}); 
+        }
+      }
+      if(isBase&&p.showARC){
+        const R=arcRects;
+        const addRoom=(name,boxes,color,yB,yT,opacity=0.25)=>{const valid=(boxes||[]).filter(r=>r&&r[1]-r[0]>0.03&&r[3]-r[2]>0.03);if(!valid.length||yT-yB<=0.02)return;const g=memberG(`Room — ${name}`);const mat=new THREE.MeshLambertMaterial({color,transparent:true,opacity,depthWrite:false,side:THREE.DoubleSide});const lineMat=new THREE.LineBasicMaterial({color});rectsToLoops(valid).forEach(loop=>{const shape=new THREE.Shape();shape.moveTo(loop[0][0],loop[0][1]);for(let i=1;i<loop.length;i++)shape.lineTo(loop[i][0],loop[i][1]);shape.closePath();const geo=new THREE.ExtrudeGeometry(shape,{depth:yT-yB,bevelEnabled:false});geo.rotateX(Math.PI/2);geo.translate(0,yT,zOff);g.add(new THREE.Mesh(geo,mat));g.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo,5),lineMat));});};
+        const ry0=R.y0,ry1=R.y1;
+        if(p.arc.roomsOn){if(R.shaftRect)addRoom('샤프트',[R.shaftRect],'#d06060',ry0,ry1);if(R.bathBoxes.length)addRoom('화장실',R.bathBoxes,'#5fb0c9',ry0,ry1);if(R.bedRect)addRoom('침실',[R.bedRect],'#9a86c9',ry0,ry1);if(R.kitchenBoxes.length)addRoom('주방',R.kitchenBoxes,'#c9a15f',ry0,ry1);if(R.restBoxes.length)addRoom('거실·현관 (잔여)',R.restBoxes,'#6f9a6f',ry0,ry1);}
+        const F=p.arc.floor;
+        if(F.on){
+          const edgeThin=new THREE.LineBasicMaterial({color:'#12151a'});
+          const addSlab=(name,rects,yB,yT,color)=>{const valid=(rects||[]).filter(r=>r&&r[1]-r[0]>0.03&&r[3]-r[2]>0.03);if(!valid.length||yT-yB<=0.0005)return;const g=memberG(name);const mat=new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide});rectsToLoops(valid).forEach(loop=>{const shape=new THREE.Shape();shape.moveTo(loop[0][0],loop[0][1]);for(let i=1;i<loop.length;i++)shape.lineTo(loop[i][0],loop[i][1]);shape.closePath();const geo=new THREE.ExtrudeGeometry(shape,{depth:yT-yB,bevelEnabled:false});geo.rotateX(Math.PI/2);geo.translate(0,yT,zOff);g.add(new THREE.Mesh(geo,mat));g.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo,5),edgeThin));});};
+          const stack=(tag,rects,layers)=>{let yAcc=ry0;layers.forEach(([nm,tmm,col])=>{const t=tmm/1000;addSlab(`바닥 — ${tag} · ${nm} (${tmm}mm)`,rects,yAcc,yAcc+t,col);yAcc+=t;});};
+          stack('일반부',R.floorGenRects,[['하지보드',F.gen.board,'#a67c52'],['단열·완충재',F.gen.insul,'#d8c766'],['건식난방 패널',F.gen.heat,'#c25b4e'],['마감보드',F.gen.top,'#b8a98c'],['바닥 마감재',F.gen.fin,'#7a6455']]);
+          if(R.bathFloorRects&&R.bathFloorRects.length)stack('화장실부',R.bathFloorRects,[['방수 하지보드',F.bath.board,'#a67c52'],['도막방수',F.bath.wp,'#3f8f7a'],['채움·구배층',F.bath.fill,'#9aa0a8'],['타일 마감',F.bath.tile,'#6fa3b8']]);
+          if(R.shaftRect){const[sx0,sx1,sz0,sz1]=R.shaftRect;const g=memberG('바닥 — 샤프트 개구');const pts=[new THREE.Vector3(sx0,ry0+0.002,Z(sz0)),new THREE.Vector3(sx1,ry0+0.002,Z(sz0)),new THREE.Vector3(sx1,ry0+0.002,Z(sz0)),new THREE.Vector3(sx1,ry0+0.002,Z(sz1)),new THREE.Vector3(sx1,ry0+0.002,Z(sz1)),new THREE.Vector3(sx0,ry0+0.002,Z(sz1)),new THREE.Vector3(sx0,ry0+0.002,Z(sz1)),new THREE.Vector3(sx0,ry0+0.002,Z(sz0)),new THREE.Vector3(sx0,ry0+0.002,Z(sz0)),new THREE.Vector3(sx1,ry0+0.002,Z(sz1)),new THREE.Vector3(sx1,ry0+0.002,Z(sz0)),new THREE.Vector3(sx0,ry0+0.002,Z(sz1))];const geo=new THREE.BufferGeometry().setFromPoints(pts);g.add(new THREE.LineSegments(geo,new THREE.LineBasicMaterial({color:'#d06060'})));}
+        }
+        const WW=p.arc.wetWall;
+        if(WW.on&&R.shaftRect){
+          const regionRects=[R.shaftRect];const inRegion=(x,z)=>regionRects.some(([a,b,c,d])=>x>a+1e-6&&x<b-1e-6&&z>c+1e-6&&z<d-1e-6);
+          const inset2=p.wall.on?mm(p.wall.stud.D):0.05;const bx0=inset2,bx1=L-inset2,bz0=inset2,bz1=W-inset2;
+          const sB2=mm(p.wall.stud.B),sD2=mm(p.wall.stud.D),rn2=p.wall.runner,rB2=mm(rn2.B);
+          const studH3=ry1-ry0-2*mm(rn2.t),yStud3=ry0+mm(rn2.t)+studH3/2,bt=mm(WW.boardT);
+          const plyCols=['#d78fa2','#c56f86','#a85670'];const sp3=mm(p.wall.spacing);
+          rectsToLoops(regionRects).forEach(loop=>{for(let i=0;i<loop.length;i++){const pA=loop[i],pB=loop[(i+1)%loop.length];const xRun=Math.abs(pB[1]-pA[1])<1e-6;const len=xRun?Math.abs(pB[0]-pA[0]):Math.abs(pB[1]-pA[1]);if(len<0.12)continue;if(xRun){const zc=pA[1];if(Math.abs(zc-bz0)<0.02||Math.abs(zc-bz1)<0.02)continue;const a=Math.min(pA[0],pB[0]),b=Math.max(pA[0],pB[0]);const sideOut=inRegion((a+b)/2,zc+0.03)?-1:1;const gW=memberG('샤프트 구획벽 — LGS (장변방향)');runnerU(gW,rn2,len,(a+b)/2,ry0+rB2/2,Z(zc),'x','up','#4f7d6d');runnerU(gW,rn2,len,(a+b)/2,ry1-rB2/2,Z(zc),'x','down','#4f7d6d');studMesh(gW,p.wall.stud,studH3,a+sB2/2,yStud3,Z(zc),'x','#7fae9c');if(len>sB2*2.2)studMesh(gW,p.wall.stud,studH3,b-sB2/2,yStud3,Z(zc),'x','#7fae9c');for(let u=a+sp3;u<b-sB2*1.5;u+=sp3)if(u>a+sB2*1.5)studMesh(gW,p.wall.stud,studH3,u,yStud3,Z(zc),'x','#7fae9c');for(let k=0;k<WW.ply;k++){const off=sideOut*(sD2/2+bt/2+k*bt);const gB=memberG(`내화보드 ${k+1}ply (${WW.boardT}mm)`);addBox(gB,len,ry1-ry0,bt,(a+b)/2,(ry0+ry1)/2,Z(zc+off),plyCols[k%3]);}}else{const xc=pA[0];if(Math.abs(xc-bx0)<0.02||Math.abs(xc-bx1)<0.02)continue;const a=Math.min(pA[1],pB[1]),b=Math.max(pA[1],pB[1]);const sideOut=inRegion(xc+0.03,(a+b)/2)?-1:1;const gW=memberG('샤프트 구획벽 — LGS (단변방향)');const rD=mm(rn2.D);const cut=Math.min(rD,len*0.45);const la=a+cut,lb2=b;const lenS=Math.max(lb2-la,0.05);runnerU(gW,rn2,lenS,xc,ry0+rB2/2,Z((la+lb2)/2),'z','up','#4f7d6d');runnerU(gW,rn2,lenS,xc,ry1-rB2/2,Z((la+lb2)/2),'z','down','#4f7d6d');studMesh(gW,p.wall.stud,studH3,xc,yStud3,Z(a+sB2/2),'z','#7fae9c');if(len>sB2*2.2)studMesh(gW,p.wall.stud,studH3,xc,yStud3,Z(b-sB2/2),'z','#7fae9c');for(let u=a+sp3;u<b-sB2*1.5;u+=sp3)if(u>a+sB2*1.5)studMesh(gW,p.wall.stud,studH3,xc,yStud3,Z(u),'z','#7fae9c');for(let k=0;k<WW.ply;k++){const off=sideOut*(sD2/2+bt/2+k*bt);const gB=memberG(`내화보드 ${k+1}ply (${WW.boardT}mm)`);addBox(gB,bt,ry1-ry0,len,xc+off,(ry0+ry1)/2,Z((a+b)/2),plyCols[k%3]);}}}});
+        }
+      }
+    };
+    for(let m=0;m<p.modules;m++)buildModule(m*W,m===0,`M${m+1}`,p.modules>1&&m>0,p.modules>1&&m<p.modules-1);
+    const Wtot=W*p.modules;
+    const grid=new THREE.GridHelper(Math.max(L,Wtot)*2.2,24,0x3a414c,0x262b32);grid.position.set(L/2,-0.01,Wtot/2);groundGroup.add(grid);
+    if(!t3.targetInit){orbit.target.set(L/2,H/2,Wtot/2);orbit.goal.copy(orbit.target);t3.targetInit=true;}
+  }, [p, derived, floorJs, ceilJs, arcRects]);
+
+  useEffect(() => {
+    const t3=threeRef.current; if(!t3)return;
+    const planes=[];
+    const mk=(axis,size)=>{const c=p.clip[axis];if(!c.on)return;const d=c.pos*size;const n={x:[1,0,0],y:[0,1,0],z:[0,0,1]}[axis];const v=new THREE.Vector3(...n);planes.push(c.flip?new THREE.Plane(v.clone(),-d):new THREE.Plane(v.clone().negate(),d));};
+    mk('x',p.L);mk('y',p.H);mk('z',p.W*p.modules);
+    t3.renderer.clippingPlanes=planes;
+  }, [p.clip,p.L,p.H,p.W,p.modules]);
+
+  const setDim=k=>v=>setP(pr=>({...pr,[k]:v}));
+  const setClip=(axis,patch)=>setP(pr=>({...pr,clip:{...pr.clip,[axis]:{...pr.clip[axis],...patch}}}));
+  const setMid=patch=>setP(pr=>({...pr,midCol:{...pr.midCol,...patch}}));
+  const setWall=patch=>setP(pr=>({...pr,wall:{...pr.wall,...patch}}));
+  const setWin=patch=>setP(pr=>({...pr,win:{...pr.win,...patch}}));
+  const setDoor=patch=>setP(pr=>({...pr,door:{...pr.door,...patch}}));
+  const setArc=(room,patch)=>setP(pr=>({...pr,arc:{...pr.arc,[room]:{...pr.arc[room],...patch}}}));
+  const setFloor=patch=>setArc('floor',patch);
+  const setFloorLayer=(part,key,v)=>setP(pr=>({...pr,arc:{...pr.arc,floor:{...pr.arc.floor,[part]:{...pr.arc.floor[part],[key]:v}}}}));
+  const toggle=id=>setOpen(o=>({...o,[id]:!o[id]}));
+
+  const clipRow=(axis,label)=>{const c=p.clip[axis];return(<div key={axis} style={{display:'flex',gap:8,alignItems:'center',marginBottom:6}}><label style={{display:'flex',gap:4,alignItems:'center',width:100,fontSize:12,cursor:'pointer'}}><input type="checkbox" checked={c.on} onChange={e=>setClip(axis,{on:e.target.checked})}/>{label}</label><input type="range" min="0" max="1" step="0.01" value={c.pos} disabled={!c.on} onChange={e=>setClip(axis,{pos:parseFloat(e.target.value)})} style={{flex:1,accentColor:ACCENT,cursor:'pointer',opacity:c.on?1:0.35}}/><label style={{display:'flex',gap:3,alignItems:'center',fontSize:11,color:'#8a94a3',cursor:'pointer'}}><input type="checkbox" checked={c.flip} disabled={!c.on} onChange={e=>setClip(axis,{flip:e.target.checked})}/>반전</label></div>);};
+
+  const R = arcRects;
+  const ACCENT2 = '#ff6a00';
+
+  // BOM 항목 수 뱃지
+  const bomCount = bomItems.filter(i=>i.lv===2).length;
+  const steelKg = Math.round(bomItems.filter(i=>i.lv===2&&i.tw!==null&&i.mat!=='–'&&i.mat!=='SGCC').reduce((s,i)=>s+(i.tw||0),0));
+
+  return (
+    <div id="mpd-root" style={{display:'flex',flexDirection:narrow?'column-reverse':'row',width:'100%',height:'100vh',overflow:'hidden',background:'#14161a',color:'#e8e6e0',fontFamily:"'Segoe UI','Malgun Gothic',system-ui,sans-serif",fontSize:13}}>
+      <style>{`@supports (height: 100dvh) { #mpd-root { height: 100dvh; } }`}</style>
+
+      {/* ── 좌측 패널 ── */}
+      <div style={narrow?{width:'100%',flex:'1 1 auto',minHeight:0,overflowY:'auto',borderTop:'1px solid #2a2e35',WebkitOverflowScrolling:'touch',overscrollBehavior:'contain'}:{width:360,minWidth:320,flex:'0 0 auto',borderRight:'1px solid #2a2e35',overflowY:'auto',overscrollBehavior:'contain',display:'flex',flexDirection:'column'}}>
+
+        {/* 헤더 */}
+        <div style={{padding:'12px 14px',borderBottom:'1px solid #2a2e35',display:'flex',justifyContent:'space-between',alignItems:'center',flexShrink:0}}>
+          <div>
+            <div style={{...S.mono,fontSize:10,letterSpacing:'0.14em',color:'#8a94a3',marginBottom:4}}>{UNIT_NAMES[p.modules-1]} TYPE · 모듈 {p.modules} EA</div>
+            <h1 style={{fontSize:16,fontWeight:700,margin:0}}>Modular Prototype Design</h1>
+          </div>
+          <button style={S.btn} onClick={()=>setP(STANDARD)}>표준값 리셋</button>
+        </div>
+
+        {/* 탭 버튼 */}
+        <div style={{display:'flex',borderBottom:'1px solid #2a2e35',flexShrink:0}}>
+          {[['design','설계 파라미터'],['bom','m-BOM 산출']].map(([tab,label])=>(
+            <button key={tab} onClick={()=>setActiveTab(tab)}
+              style={{flex:1,padding:'10px 0',border:'none',borderBottom:activeTab===tab?`2px solid ${ACCENT2}`:'2px solid transparent',background:'transparent',color:activeTab===tab?ACCENT2:'#8a94a3',cursor:'pointer',fontSize:12,fontWeight:activeTab===tab?700:400,...S.mono,
+                ...(tab==='bom'?{position:'relative'}:{})}}>
+              {label}
+              {tab==='bom'&&<span style={{marginLeft:6,padding:'1px 6px',background:activeTab==='bom'?`${ACCENT2}22`:'#2a2e35',border:`1px solid ${activeTab==='bom'?ACCENT2:'#3a414c'}`,borderRadius:10,fontSize:10,color:activeTab==='bom'?ACCENT2:'#8a94a3'}}>{bomCount}종 · {steelKg.toLocaleString()}kg</span>}
+            </button>
+          ))}
+        </div>
+
+        {/* 탭 콘텐츠 */}
+        <div style={{flex:'1 1 auto',overflowY:'auto',overscrollBehavior:'contain'}}>
+          {activeTab === 'design' ? (
+            <>
+              <Group id="outline" no="01" title="모듈 사이즈 · 구성" right={`${p.W.toFixed(2)}×${p.L.toFixed(1)}×${p.H.toFixed(2)}m`} open={open.outline} onToggle={toggle}>
+                <NumSlider label="폭 W" value={p.W} min={2.4} max={4.5} step={0.05} unit="m" onChange={setDim('W')}/>
+                <NumSlider label="길이 L" value={p.L} min={3.0} max={9.0} step={0.1} unit="m" onChange={setDim('L')}/>
+                <NumSlider label="높이 H" value={p.H} min={2.6} max={4.5} step={0.05} unit="m" onChange={setDim('H')}/>
+                <div style={{marginBottom:8}}>
+                  <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:4}}><span style={{fontSize:12,color:'#aab3bf'}}>모듈 수</span><span style={{...S.mono,fontSize:12}}>{p.modules} EA</span></div>
+                  <div style={{display:'flex',gap:6}}>{[1,2,3].map(n=>(<button key={n} onClick={()=>setP(pr=>({...pr,modules:n}))} style={{flex:1,padding:'7px 0',cursor:'pointer',fontSize:11,fontFamily:'ui-monospace,monospace',border:'1px solid '+(p.modules===n?ACCENT2:'#3a414c'),background:p.modules===n?'rgba(255,106,0,0.14)':'transparent',color:p.modules===n?ACCENT2:'#aab3bf'}}>{n} · {UNIT_NAMES[n-1]}</button>))}</div>
+                </div>
+                <div style={S.hint}>1EA 스튜디오 · 2EA 1BED · 3EA 2BED (장변 결합) · 표준값 4.20×7.8×4.00 m</div>
+              </Group>
+              <Group id="view" no="VW" title="뷰 · 단면 (클리핑) — 전 분야 공통" right={Object.values(p.clip).some(c=>c.on)?'ON':''} open={open.view} onToggle={toggle}>
+                {clipRow('x','X (길이방향)')}{clipRow('y','Y (높이방향)')}{clipRow('z','Z (폭방향)')}
+              </Group>
+              <DisciplineBanner label="STR" note="구조 — 일괄 표시" on={p.showSTR} onToggle={v=>setP(pr=>({...pr,showSTR:v}))}/>
+              <Group id="str1" no="S1" title="메인 구조부재" open={open.str1} onToggle={toggle}>
+                <NumSlider label="각형강관 코너 R (×t)" value={p.rFactor} min={1.0} max={3.0} step={0.1} unit="×t" onChange={v=>setP(pr=>({...pr,rFactor:v}))}/>
+                <div style={S.sub}><div style={{...S.subHead,color:'#c9611b'}}>메인기둥 <span style={{fontWeight:400,fontSize:11,color:'#8a94a3'}}>4 EA · 전체높이</span><label style={S.chk}><input type="checkbox" checked={p.col.rot} onChange={e=>setP(pr=>({...pr,col:{...pr.col,rot:e.target.checked}}))}/>90° 회전</label></div><SectionPicker prefix="□-" list={RHS_LIST} sec={p.col} onChange={sec=>setP(pr=>({...pr,col:{...sec,rot:pr.col.rot}}))} /></div>
+                <div style={S.sub}><div style={{...S.subHead,color:'#e08a3c'}}><input type="checkbox" checked={p.midCol.on} onChange={e=>setMid({on:e.target.checked})} style={{cursor:'pointer'}}/>중간기둥 + 중간보{p.midCol.on&&(<label style={S.chk}><input type="checkbox" checked={p.midCol.rot} onChange={e=>setMid({rot:e.target.checked})}/>90° 회전</label>)}</div>{p.midCol.on&&(<><NumSlider label="위치 (단부 기준)" value={p.midCol.x} min={0.5} max={Math.max(0.6,p.L-0.5)} step={0.05} unit="m" onChange={v=>setMid({x:v})}/><div style={{fontSize:11,color:'#8a94a3',marginBottom:4}}>기둥 규격</div><SectionPicker prefix="□-" list={RHS_LIST} sec={p.midCol.sec} onChange={sec=>setMid({sec})}/><div style={{fontSize:11,color:'#8a94a3',marginBottom:4}}>중간보 규격 (상·하부)</div><SectionPicker prefix="□-" list={RHS_LIST} sec={p.midCol.beam} onChange={beam=>setMid({beam})}/></>)}</div>
+                <div style={S.sub}><div style={{...S.subHead,color:'#5c7d99'}}>테두리보 (장변)</div><SectionPicker prefix="□-" list={RHS_LIST} sec={p.edgeL} onChange={sec=>setP(pr=>({...pr,edgeL:sec}))}/></div>
+                <div style={S.sub}><div style={{...S.subHead,color:'#5c7d99'}}>테두리보 (단변)</div><SectionPicker prefix="□-" list={RHS_LIST} sec={p.edgeS} onChange={sec=>setP(pr=>({...pr,edgeS:sec}))}/></div>
+                <JoistLayer j={p.floorJoist} label="바닥 Joist" count={floorJs.length} color="#8b95a3" note="양단 등맞댐 고정 · 중간보 기점 구간 분할" onSet={patch=>setP(pr=>({...pr,floorJoist:{...pr.floorJoist,...patch}}))}/>
+                <JoistLayer j={p.ceilJoist} label="천장 Joist" count={ceilJs.length} color="#6d7683" note="양단 등맞댐 고정 · 모듈 상단 밀착" onSet={patch=>setP(pr=>({...pr,ceilJoist:{...pr.ceilJoist,...patch}}))}/>
+              </Group>
+              <Group id="str2" no="S2" title="2차 부재 — LGS · 개구부" right={p.wall.on?`@${p.wall.spacing}`:''} open={open.str2} onToggle={toggle}>
+                <div style={S.sub}><div style={{...S.subHead,color:'#7fae9c'}}><input type="checkbox" checked={p.wall.on} onChange={e=>setWall({on:e.target.checked})} style={{cursor:'pointer'}}/>LGS Wall (C스터드 + Runner)</div>{p.wall.on&&(<><div style={{fontSize:11,color:'#8a94a3',marginBottom:4}}>스터드 규격 (춤×플랜지)</div><SectionPicker prefix="C-" list={STUD_LIST} sec={p.wall.stud} onChange={stud=>setWall({stud})} fields={['D','B']}/><div style={{fontSize:11,color:'#8a94a3',margin:'6px 0 4px'}}>Runner(Track) 기성규격 (폭×플랜지)</div><SectionPicker prefix="U-" list={RUNNER_LIST} sec={p.wall.runner} onChange={runner=>setWall({runner})} fields={['D','B']}/><NumSlider label="스터드 내부 간격" value={p.wall.spacing} min={300} max={900} step={50} unit="mm" onChange={v=>setWall({spacing:v})}/><label style={{...S.chk,fontSize:12,margin:'6px 0'}}><input type="checkbox" checked={p.wall.bridge.on} onChange={e=>setWall({bridge:{...p.wall.bridge,on:e.target.checked}})}/>중간 보강채널 (Bridging · 스터드 관통)</label>{p.wall.bridge.on&&(<><div style={{fontSize:11,color:'#8a94a3',marginBottom:4}}>보강채널 규격 (춤×플랜지)</div><SectionPicker prefix="CR-" list={BRACE_LIST} sec={p.wall.bridge.sec} onChange={sec=>setWall({bridge:{...p.wall.bridge,sec}})} fields={['D','B']}/><NumSlider label="높이비" value={p.wall.bridge.ratio} min={0.2} max={0.8} step={0.05} unit="h" onChange={v=>setWall({bridge:{...p.wall.bridge,ratio:v}})}/></>)}</>)}</div>
+                <div style={{fontSize:11,color:'#8a94a3',margin:'8px 0 4px'}}>개구부 프레임 규격 (골조보다 소형)</div><SectionPicker prefix="□-" list={RHS_LIST} sec={p.openSec} onChange={sec=>setP(pr=>({...pr,openSec:sec}))}/>
+                <div style={S.sub}><div style={{...S.subHead,color:'#c9b458'}}><input type="checkbox" checked={p.win.on} onChange={e=>setWin({on:e.target.checked})} style={{cursor:'pointer'}}/>창문 — 단변 A <span style={{fontWeight:400,fontSize:11,color:'#8a94a3'}}>중앙 고정 · 전 모듈 기본</span></div>{p.win.on&&(<><NumSlider label="폭 (양측 확장)" value={p.win.width} min={0.6} max={Math.max(0.7,p.W-0.9)} step={0.05} unit="m" onChange={v=>setWin({width:v})}/><NumSlider label="하단 높이" value={p.win.sill} min={0} max={1.5} step={0.05} unit="m" onChange={v=>setWin({sill:v})}/><NumSlider label="상단 높이" value={p.win.head} min={1.2} max={3.0} step={0.05} unit="m" onChange={v=>setWin({head:v})}/></>)}</div>
+                <div style={S.sub}><div style={{...S.subHead,color:'#c9b458'}}><input type="checkbox" checked={p.door.on} onChange={e=>setDoor({on:e.target.checked})} style={{cursor:'pointer'}}/>현관문 — 단변 B <span style={{fontWeight:400,fontSize:11,color:'#8a94a3'}}>M1 전용 · 탈착 가능</span></div>{p.door.on&&(<><NumSlider label="폭" value={p.door.width} min={0.7} max={1.2} step={0.05} unit="m" onChange={v=>setDoor({width:v})}/><NumSlider label="중심 위치" value={p.door.center} min={0.5} max={Math.max(0.6,p.W-0.5)} step={0.05} unit="m" onChange={v=>setDoor({center:v})}/><NumSlider label="상단 높이" value={p.door.head} min={1.9} max={2.4} step={0.05} unit="m" onChange={v=>setDoor({head:v})}/></>)}</div>
+                {p.modules>1&&(<div style={S.sub}><div style={{...S.subHead,color:'#c9b458'}}>통로 개구부 — 모듈 결합면</div><NumSlider label="폭" value={p.passage.width} min={0.7} max={1.5} step={0.05} unit="m" onChange={v=>setP(pr=>({...pr,passage:{...pr.passage,width:v}}))}/><NumSlider label="중심 위치 (단부 기준)" value={p.passage.x} min={0.5} max={Math.max(0.6,p.L-0.5)} step={0.05} unit="m" onChange={v=>setP(pr=>({...pr,passage:{...pr.passage,x:v}}))}/><NumSlider label="상단 높이" value={p.passage.head} min={1.9} max={2.4} step={0.05} unit="m" onChange={v=>setP(pr=>({...pr,passage:{...pr.passage,head:v}}))}/></div>)}
+              </Group>
+              <DisciplineBanner label="ARC" note="건축 — 일괄 표시" on={p.showARC} onToggle={v=>setP(pr=>({...pr,showARC:v}))}/>
+              <Group id="arc1" no="A1" title="Room 구획" right={p.ghost?'구조 반투명':''} open={open.arc1} onToggle={toggle}>
+                <label style={{...S.chk,fontSize:12,marginBottom:6}}><input type="checkbox" checked={p.arc.roomsOn} onChange={e=>setP(pr=>({...pr,arc:{...pr.arc,roomsOn:e.target.checked}}))}/>Room 일괄 표시 (개별 설정 유지)</label>
+                <label style={{...S.chk,fontSize:12,marginBottom:8}}><input type="checkbox" checked={p.ghost} onChange={e=>setP(pr=>({...pr,ghost:e.target.checked}))}/>구조체 반투명 보기 (건축 계획 모드)</label>
+                <div style={S.sub}><div style={{...S.subHead,color:'#d06060'}}><input type="checkbox" checked={p.arc.shaft.on} onChange={e=>setArc('shaft',{on:e.target.checked})} style={{cursor:'pointer'}}/>샤프트 <span style={S.dim}>{R.dims(R.shaftRect)}</span><span style={{fontWeight:400,fontSize:11,color:'#8a94a3'}}>현관측 고정·우선</span></div>{p.arc.shaft.on&&(<><NumSlider label="폭 (단변 방향)" value={p.arc.shaft.w} min={0.5} max={2.0} step={0.05} unit="m" onChange={v=>setArc('shaft',{w:v})}/><NumSlider label="깊이 (장변 방향)" value={p.arc.shaft.d} min={0.5} max={2.0} step={0.05} unit="m" onChange={v=>setArc('shaft',{d:v})}/></>)}</div>
+                <div style={S.sub}><div style={{...S.subHead,color:'#5fb0c9'}}><input type="checkbox" checked={p.arc.bath.on} onChange={e=>setArc('bath',{on:e.target.checked})} style={{cursor:'pointer'}}/>화장실 <span style={S.dim}>{R.bathBoxes.length?`${R.area(R.bathBoxes).toFixed(2)}m²`:''}</span><span style={{fontWeight:400,fontSize:11,color:'#8a94a3'}}>이동 가능</span></div>{p.arc.bath.on&&(<><div style={{display:'flex',gap:10,margin:'4px 0 6px',flexWrap:'wrap'}}>{[['free','자유 위치'],['left','좌 코너'],['right','우 코너']].map(([v,lb])=>(<label key={v} style={{display:'flex',gap:4,alignItems:'center',fontSize:12,cursor:'pointer'}}><input type="radio" checked={p.arc.bath.anchor===v} onChange={()=>setArc('bath',{anchor:v})}/>{lb}</label>))}</div>{p.arc.bath.anchor==='free'&&(<NumSlider label="위치 (단변 방향)" value={p.arc.bath.z} min={0} max={Math.max(0.1,p.W-p.arc.bath.w-0.2)} step={0.05} unit="m" onChange={v=>setArc('bath',{z:v})}/>)}<NumSlider label="폭 (단변 방향)" value={p.arc.bath.w} min={1.0} max={Math.max(1.2,p.W-0.5)} step={0.05} unit="m" onChange={v=>setArc('bath',{w:v})}/><NumSlider label="깊이 (장변 방향)" value={p.arc.bath.d} min={1.2} max={Math.max(1.4,Math.min(3.5,p.L*0.45))} step={0.05} unit="m" onChange={v=>setArc('bath',{d:v})}/><div style={S.hint}>현관측 벽에서 내측으로 채움 · 샤프트와 겹치면 차집합된 단일 형태.</div></>)}</div>
+                <div style={S.sub}><div style={{...S.subHead,color:'#9a86c9'}}><input type="checkbox" checked={p.arc.bed.on} onChange={e=>setArc('bed',{on:e.target.checked})} style={{cursor:'pointer'}}/>침실 <span style={S.dim}>{R.dims(R.bedRect)}</span><span style={{fontWeight:400,fontSize:11,color:'#8a94a3'}}>창측 벽에서 내측 · 전폭</span></div>{p.arc.bed.on&&(<NumSlider label="깊이 (장변 방향)" value={p.arc.bed.d} min={2.0} max={Math.max(2.2,p.L-1.5)} step={0.05} unit="m" onChange={v=>setArc('bed',{d:v})}/>)}</div>
+                <div style={S.sub}><div style={{...S.subHead,color:'#c9a15f'}}><input type="checkbox" checked={p.arc.kitchen.on} onChange={e=>setArc('kitchen',{on:e.target.checked})} style={{cursor:'pointer'}}/>주방 <span style={S.dim}>{R.kitchenBoxes.length?`${R.area(R.kitchenBoxes).toFixed(2)}m²`:''}</span><span style={{fontWeight:400,fontSize:11,color:'#8a94a3'}}>장변 면함 (고정)</span></div>{p.arc.kitchen.on&&(<><NumSlider label="폭 (스트립)" value={p.arc.kitchen.w} min={0.6} max={1.5} step={0.05} unit="m" onChange={v=>setArc('kitchen',{w:v})}/><NumSlider label="길이 (장변 방향)" value={p.arc.kitchen.len} min={1.0} max={Math.max(1.2,p.L-1.0)} step={0.05} unit="m" onChange={v=>setArc('kitchen',{len:v})}/><div style={S.hint}>장변 벽에서 내측으로 채움 · 침실 경계에서 시작, 현관존까지 연장 가능 (상위 Room 차집합).</div></>)}</div>
+                <div style={S.sub}><div style={{...S.subHead,color:'#6f9a6f'}}><input type="checkbox" checked={p.arc.rest.on} onChange={e=>setArc('rest',{on:e.target.checked})} style={{cursor:'pointer'}}/>거실·현관 (잔여) <span style={S.dim}>{R.restBoxes.length?`${R.area(R.restBoxes).toFixed(2)}m²`:''}</span></div></div>
+                <div style={S.sub}><div style={{...S.subHead,color:'#d78fa2'}}><input type="checkbox" checked={p.arc.wetWall.on} onChange={e=>setArc('wetWall',{on:e.target.checked})} style={{cursor:'pointer'}}/>샤프트 구획벽 <span style={{fontWeight:400,fontSize:11,color:'#8a94a3'}}>샤프트 감쌈</span></div>{p.arc.wetWall.on&&(<><div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}}><span style={{fontSize:12,color:'#aab3bf'}}>내화보드 두께</span><span><NumInput value={p.arc.wetWall.boardT} min={9} max={25} step={0.5} onCommit={v=>setArc('wetWall',{boardT:v})}/><span style={{color:'#8a94a3',fontSize:10,marginLeft:4}}>mm</span></span></div><div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}}><span style={{fontSize:12,color:'#aab3bf'}}>보드 겹수 (ply)</span><div style={{display:'flex',gap:4}}>{[1,2,3].map(n=>(<button key={n} onClick={()=>setArc('wetWall',{ply:n})} style={{width:34,padding:'4px 0',cursor:'pointer',fontSize:11,fontFamily:'ui-monospace,monospace',border:'1px solid '+(p.arc.wetWall.ply===n?ACCENT2:'#3a414c'),background:p.arc.wetWall.ply===n?'rgba(255,106,0,0.14)':'transparent',color:p.arc.wetWall.ply===n?ACCENT2:'#aab3bf'}}>{n}</button>))}</div></div><div style={S.hint}>샤프트 외곽 중 실내측 경계에만 생성 (외벽선 제외) · 러너는 장변방향이 연장되고 단변방향이 맞닿는 구성 · 바닥은 벽 두께만큼 후퇴하여 간섭 없음.</div></>)}</div>
+              </Group>
+              <Group id="arc2" no="A2" title="건식바닥 레이어" right={p.arc.floor.on?`${p.arc.floor.gen.board+p.arc.floor.gen.insul+p.arc.floor.gen.heat+p.arc.floor.gen.top+p.arc.floor.gen.fin}mm`:''} open={open.arc2} onToggle={toggle}>
+                <label style={{...S.chk,fontSize:12,marginBottom:6}}><input type="checkbox" checked={p.arc.floor.on} onChange={e=>setFloor({on:e.target.checked})}/>건식바닥 표시 (구조부재 내측 안착)</label>
+                {p.arc.floor.on&&(<><div style={S.sub}><div style={{...S.subHead,color:'#c25b4e'}}>일반부 <span style={{fontWeight:400,fontSize:11,color:'#8a94a3'}}>침실·거실·주방 공통</span><span style={S.dim}>{p.arc.floor.gen.board+p.arc.floor.gen.insul+p.arc.floor.gen.heat+p.arc.floor.gen.top+p.arc.floor.gen.fin}mm</span></div>{[['fin','바닥 마감재 (상부)',2,40],['top','마감보드',3,40],['heat','건식난방 패널',10,120],['insul','단열·완충재',3,120],['board','하지보드 (하부)',3,60]].map(([k,lb,mn,mx])=>(<div key={k} style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}}><span style={{fontSize:12,color:'#aab3bf'}}>{lb}</span><span><NumInput value={p.arc.floor.gen[k]} min={mn} max={mx} step={1} onCommit={v=>setFloorLayer('gen',k,v)}/><span style={{color:'#8a94a3',fontSize:10,marginLeft:4}}>mm</span></span></div>))}</div><div style={S.sub}><div style={{...S.subHead,color:'#3f8f7a'}}>화장실부 <span style={{fontWeight:400,fontSize:11,color:'#8a94a3'}}>방수 구성</span><span style={S.dim}>{p.arc.floor.bath.board+p.arc.floor.bath.wp+p.arc.floor.bath.fill+p.arc.floor.bath.tile}mm</span></div>{[['tile','타일 마감 (상부)',3,40],['fill','채움·구배층',5,120],['wp','도막방수',1,20],['board','방수 하지보드 (하부)',3,60]].map(([k,lb,mn,mx])=>(<div key={k} style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}}><span style={{fontSize:12,color:'#aab3bf'}}>{lb}</span><span><NumInput value={p.arc.floor.bath[k]} min={mn} max={mx} step={1} onCommit={v=>setFloorLayer('bath',k,v)}/><span style={{color:'#8a94a3',fontSize:10,marginLeft:4}}>mm</span></span></div>))}</div><div style={S.hint}>샤프트 구간은 바닥 개구(적색 표시) · 침실·거실·주방은 동일 구성 · 화장실은 별도 방수 구성.</div></>)}
+              </Group>
+            </>
+          ) : (
+            <BomPanel items={bomItems} htmlRef={() => document.documentElement.outerHTML} />
+          )}
+        </div>
+      </div>
+
+      {/* ── 3D 뷰포트 ── */}
+      <div style={narrow?{flex:'0 0 45%',minHeight:240,position:'relative'}:{flex:'1 1 400px',minWidth:320,minHeight:420,position:'relative'}}>
+        <div ref={mountRef} style={{position:'absolute',inset:0}}/>
+        <div style={{position:'absolute',top:10,left:12,fontSize:11,color:'#8a94a3',fontFamily:'ui-monospace,monospace',pointerEvents:'none'}}>
+          드래그 회전 · Shift+드래그 이동 · 휠 줌 · 클릭 선택 · 핀치 확대/두 손가락 이동
+        </div>
+        {selName&&(<div style={{position:'absolute',bottom:12,left:12,padding:'6px 10px',background:'rgba(20,22,26,0.85)',border:`1px solid ${ACCENT2}`,fontFamily:'ui-monospace,monospace',fontSize:12,color:'#e8e6e0',pointerEvents:'none'}}><span style={{color:ACCENT2}}>■ </span>{selName} — 선택 객체 중심 회전</div>)}
+        {/* BOM 탭일 때 오버레이 요약 */}
+        {activeTab==='bom'&&<div style={{position:'absolute',top:10,right:12,padding:'6px 10px',background:'rgba(20,22,26,0.8)',border:'1px solid #3a414c',fontFamily:'ui-monospace,monospace',fontSize:11,color:'#8a94a3',pointerEvents:'none',lineHeight:1.7}}>
+          <div style={{color:'#c9611b'}}>■ 구조강재 {steelKg.toLocaleString()} kg</div>
+          <div style={{color:'#7fae9c'}}>■ LGS {Math.round(bomItems.filter(i=>i.lv===2&&i.tw!==null&&i.mat==='SGCC').reduce((s,i)=>s+(i.tw||0),0)).toLocaleString()} kg</div>
+          <div style={{color:'#8a94a3'}}>부재 {bomCount}종</div>
+        </div>}
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<AppWithBOM />);
+</script>
+</body>
+</html>
